@@ -217,6 +217,37 @@
   .batch { border-top: 1px solid var(--line); padding: 9px 0; font-size: 13px; }
   .follow { padding: 10px 0; border-bottom: 1px solid var(--line); }
   .filters input { flex: 1; min-width: 140px; }
+  .status-chip {
+    display: inline-block; padding: 1px 7px; border-radius: 10px; border: 1px solid var(--line);
+    color: var(--muted); font-family: var(--mono); font-size: 10px; line-height: 1.5; white-space: nowrap;
+  }
+  .status-chip.downloaded { color: var(--ok); border-color: #38492c; }
+  .status-chip.queued { color: var(--warn); border-color: #5a3e10; }
+  .status-chip.invalid { color: var(--accent); border-color: var(--accent-d); }
+  .url-check { margin-top: 10px; font-size: 12.5px; }
+  .url-check:empty { display: none; }
+  .url-check-row { display: flex; gap: 8px; align-items: baseline; padding: 3px 0; min-width: 0; }
+  .url-check-row .what { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+  .url-check-row .what b { color: var(--text); font-weight: 500; }
+  .url-check-summary { color: var(--muted); font-family: var(--mono); font-size: 11px; margin-bottom: 4px; }
+  .lib-list { margin-top: 12px; max-height: 560px; overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; }
+  .lib-list:empty { display: none; }
+  .lib-show { border-bottom: 1px solid var(--line); }
+  .lib-show:last-child { border-bottom: none; }
+  .lib-show > summary {
+    display: flex; gap: 10px; align-items: baseline; padding: 10px 12px; list-style: none; font-size: 14px;
+  }
+  .lib-show > summary::-webkit-details-marker { display: none; }
+  .lib-show > summary::before { content: "▸"; color: var(--muted); font-size: 11px; width: 10px; }
+  .lib-show[open] > summary::before { content: "▾"; }
+  .lib-show > summary:hover { background: var(--panel-2); }
+  .lib-show .name { font-weight: 600; flex: 1; min-width: 0; word-break: break-word; }
+  .lib-show .meta { color: var(--muted); font-family: var(--mono); font-size: 11px; white-space: nowrap; }
+  .lib-season { font-family: var(--mono); font-size: 10.5px; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); padding: 8px 12px 2px 32px; }
+  .lib-ep { display: flex; gap: 10px; align-items: baseline; padding: 4px 12px 4px 32px; font-size: 13px; }
+  .lib-ep .code { font-family: var(--mono); font-size: 11px; color: var(--muted); min-width: 58px; }
+  .lib-ep .title { flex: 1; min-width: 0; word-break: break-word; }
+  .lib-ep .meta { color: var(--muted); font-family: var(--mono); font-size: 11px; white-space: nowrap; }
   @media (max-width: 600px) { .settings-grid { grid-template-columns: 1fr; } .job-top { flex-wrap: wrap; } .section-btns { flex-wrap: wrap; } }
 </style>
 </head>
@@ -288,13 +319,19 @@
   <div class="panel">
     <label class="label" for="urls">URLs — one per line</label>
     <textarea id="urls" spellcheck="false" placeholder="https://archive.org/details/...&#10;https://www.youtube.com/watch?v=..."></textarea>
+    <div id="urlCheck" class="url-check" role="status" aria-live="polite"></div>
     <div class="row spread" style="margin-top:13px;">
       <div class="row" style="gap:8px">
         <span class="label" style="margin:0">Workers</span>
         <input type="number" id="workerCount" min="1" max="20" value="3" style="width:70px;min-width:unset;padding:8px 10px" />
         <button id="saveWorkers" style="padding:8px 14px;font-size:13px">Save</button>
       </div>
-      <button class="primary" id="start">Start downloads</button>
+      <div class="row" style="gap:12px">
+        <label style="font-size:12.5px;color:var(--muted);display:flex;gap:6px;align-items:center;cursor:pointer">
+          <input type="checkbox" id="skipDownloaded"> Skip ones already downloaded
+        </label>
+        <button class="primary" id="start">Start downloads</button>
+      </div>
     </div>
   </div>
 
@@ -368,10 +405,32 @@
       <button class="primary pref-btn" id="scanThumbs">Scan for missing thumbnails</button>
       <span class="browse-meta" id="scanStatus"></span>
     </div>
+  </div>
+
+  <div class="panel" id="libraryPanel">
+    <div class="row spread" style="margin-bottom:10px">
+      <span class="label" style="margin:0">Your library</span>
+      <span class="browse-meta" id="librarySummary"></span>
+    </div>
+    <p class="sub" style="margin:0 0 14px">
+      What's in your download folder, grouped by show. Scanning also records
+      recognised videos as downloaded, so the archive browser and the URL box
+      can tell you what you already have.
+    </p>
     <div class="controls">
-      <button id="scanLibrary">Scan existing downloads into history</button>
+      <button class="primary" id="scanLibrary">Scan download folder</button>
       <span id="libraryStatus" class="browse-meta" role="status"></span>
     </div>
+    <div class="controls filters">
+      <input type="text" id="libraryFilter" aria-label="Filter library" placeholder="Filter shows or episode titles" />
+      <select id="librarySort" aria-label="Sort shows">
+        <option value="name">Show name (A–Z)</option>
+        <option value="count">Most episodes</option>
+        <option value="size">Largest</option>
+        <option value="latest">Recently added</option>
+      </select>
+    </div>
+    <div id="libraryList" class="lib-list"></div>
   </div>
 
   <h2 class="section">

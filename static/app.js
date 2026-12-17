@@ -54,7 +54,7 @@ action("saveSettings", async () => {
   if ($("ntfyToken").value) settings.ntfy_token = $("ntfyToken").value;
   await api("/api/config", settings);
   $("ntfyToken").value = "";
-  await loadConfig();
+  await loadConfig(); await loadLibrary();
   toast("Settings saved. Existing jobs keep their destination and staging location.");
 });
 action("clearNtfyToken", async () => { await api("/api/config", {ntfy_token: ""}); await loadConfig(); toast("Saved token cleared."); });
@@ -70,19 +70,60 @@ action("saveWorkers", async () => {
 action("smbConnect", async () => {
   await api("/api/smb/connect", {host: $("smbHost").value, share: $("smbShare").value, username: $("smbUser").value, password: $("smbPass").value, subdir: $("smbSubdir").value});
   $("smbPass").value = "";
-  await loadConfig(); toast("SMB destination saved.");
+  await loadConfig(); await loadLibrary(); toast("SMB destination saved.");
 });
-action("smbDisconnect", async () => { await api("/api/smb/disconnect", {}); await loadConfig(); toast("New jobs will use local storage."); });
+action("smbDisconnect", async () => { await api("/api/smb/disconnect", {}); await loadConfig(); await loadLibrary(); toast("New jobs will use local storage."); });
 action("start", async () => {
-  const urls = $("urls").value.split("\n").map(url => url.trim()).filter(Boolean);
+  const urls = pastedUrls();
   if (!urls.length) throw new Error("Add at least one URL.");
-  const result = await api("/api/download", {urls});
+  const skip = $("skipDownloaded").checked;
+  const result = await api("/api/download", {urls, redownload: !skip});
   $("urls").value = "";
-  queuedToast(result);
+  checkUrls();
+  queuedToast(result, skip ? "already downloaded or queued" : undefined);
   await refresh();
 });
-function queuedToast(result) {
-  toast(`Queued ${result.created.length.toLocaleString()} items; ${result.skipped.toLocaleString()} already queued or awaiting retry.`);
+function queuedToast(result, skippedReason = "already queued or awaiting retry") {
+  toast(`Queued ${result.created.length.toLocaleString()} items; ${result.skipped.toLocaleString()} ${skippedReason}.`);
+}
+
+// "Have I already got this?" — checks pasted URLs against history and the library.
+const statusLabels = {downloaded: "✓ downloaded", queued: "queued", new: "not downloaded", missing: "not downloaded", invalid: "invalid URL"};
+const statusChip = status => `<span class="status-chip ${escapeHtml(status)}">${escapeHtml(statusLabels[status] || status)}</span>`;
+const episodeCode = item => item.season != null && item.episode != null
+  ? `S${String(item.season).padStart(2, "0")}E${String(item.episode).padStart(2, "0")}`
+  : item.season != null ? `S${String(item.season).padStart(2, "0")}` : "";
+const pastedUrls = () => $("urls").value.split("\n").map(url => url.trim()).filter(Boolean);
+let urlCheckTimer, urlCheckGeneration = 0;
+$("urls").addEventListener("input", () => { clearTimeout(urlCheckTimer); urlCheckTimer = setTimeout(checkUrls, 400); });
+async function checkUrls() {
+  const generation = ++urlCheckGeneration;
+  const urls = pastedUrls().slice(0, 1000);
+  if (!urls.length) { $("urlCheck").innerHTML = ""; return; }
+  try {
+    const {results} = await api("/api/library/check", {urls});
+    if (generation !== urlCheckGeneration) return;
+    const counts = {};
+    results.forEach(result => counts[result.status] = (counts[result.status] || 0) + 1);
+    const summary = ["downloaded", "queued", "new", "invalid"].filter(status => counts[status])
+      .map(status => `${counts[status].toLocaleString()} ${statusLabels[status].replace("✓ ", "")}`).join(" · ");
+    const shown = results.slice(0, 50).map(result => {
+      let what;
+      if (result.on_disk) {
+        const code = episodeCode(result);
+        what = `<b>${escapeHtml(result.show)}</b> › ${escapeHtml((code ? code + " · " : "") + result.title)}`;
+      } else if (result.status === "downloaded") {
+        what = `Downloaded before — not seen in the last folder scan · ${escapeHtml(result.url)}`;
+      } else if (result.status === "queued") {
+        what = `Already in the transfer queue · ${escapeHtml(result.url)}`;
+      } else what = escapeHtml(result.url);
+      return `<div class="url-check-row">${statusChip(result.status)}<span class="what" title="${escapeHtml(result.path || result.url)}">${what}</span></div>`;
+    }).join("");
+    const more = results.length > 50 ? `<div class="browse-meta">…and ${(results.length - 50).toLocaleString()} more</div>` : "";
+    $("urlCheck").innerHTML = `<div class="url-check-summary">${results.length.toLocaleString()} URL${results.length === 1 ? "" : "s"} · ${summary}</div>${shown}${more}`;
+  } catch (error) {
+    if (generation === urlCheckGeneration) $("urlCheck").textContent = error.message;
+  }
 }
 
 let currentPref = "roosterteeth";
@@ -211,7 +252,7 @@ function renderEpisodes() {
     const index = indexes.get(episode);
     const season = episode.season != null && episode.episode_number != null ? `S${episode.season}E${episode.episode_number} · ` : "";
     const badges = [["roosterteeth", episode.rt_url, "RT"], ["youtube", episode.youtube_url, "YT"]].map(([platform, url, text]) => `<button type="button" class="ep-badge ${url ? "avail" : ""} ${episode.selected === platform ? "selected" : ""}" data-idx="${index}" data-platform="${platform}" ${url ? "" : "disabled"}>${text}</button>`).join("");
-    return `<div class="ep-row"><input type="checkbox" class="ep-check" data-idx="${index}" aria-label="Select ${escapeHtml(episode.title)}" ${episode.checked ? "checked" : ""} ${episode.selected ? "" : "disabled"}><span style="min-width:0;flex:1">${escapeHtml(episode.title)}<small>${escapeHtml(season + (episode.release_date || ""))} · ${escapeHtml(episode.download_status)}${catalog.query && episode.show ? " · " + escapeHtml(episode.show) : ""}</small></span><span class="ep-badges">${badges}</span></div>`;
+    return `<div class="ep-row"><input type="checkbox" class="ep-check" data-idx="${index}" aria-label="Select ${escapeHtml(episode.title)}" ${episode.checked ? "checked" : ""} ${episode.selected ? "" : "disabled"}><span style="min-width:0;flex:1">${escapeHtml(episode.title)}<small>${escapeHtml(season + (episode.release_date || ""))}${catalog.query && episode.show ? " · " + escapeHtml(episode.show) : ""}</small></span><span class="ep-badges">${statusChip(episode.download_status)}${badges}</span></div>`;
   }).join("") || '<div class="empty">No matching episodes in the loaded catalog.</div>';
   const selected = currentEpisodes.filter(episode => episode.checked).length;
   $("episodeCount").textContent = `${currentEpisodes.length.toLocaleString()} loaded · ${filtered.length.toLocaleString()} matching · ${selected.toLocaleString()} selected${catalogLoading ? " · loading…" : ""}`;
@@ -270,7 +311,7 @@ $("follows").addEventListener("click", async event => {
   catch (error) { toast(error.message); }
 });
 
-let jobOffset = 0, queuePaused = false, jobGeneration = 0;
+let jobOffset = 0, queuePaused = false, jobGeneration = 0, lastDoneCount = null;
 let jobController = null;
 const jobPageSize = 50;
 function transferStats(job) {
@@ -377,6 +418,12 @@ async function refresh() {
     const result = await api("/api/jobs?" + params, undefined, "GET", controller.signal);
     if (generation !== jobGeneration) return;
     queuePaused = result.paused;
+    const done = result.counts.done || 0;
+    if (lastDoneCount !== null && done > lastDoneCount) {
+      loadLibrary().catch(() => {});
+      if (pastedUrls().length) checkUrls();
+    }
+    lastDoneCount = done;
     $("pauseQueue").textContent = queuePaused ? "Resume queue" : "Pause queue";
     $("pauseReason").textContent = result.pause_reason || result.notification_error || "";
     $("queueSummary").innerHTML = Object.entries(result.counts).filter(([, count]) => count).map(([state, count]) => `<span>${count.toLocaleString()} ${state.replace("_", " ")}</span>`).join("") + `<span>${bytes(result.completed_bytes)} delivered</span>`;
@@ -416,17 +463,88 @@ async function refreshBatches() {
 }
 action("scanThumbs", async () => { await api("/api/thumbnails/scan", {}); await pollScans(); });
 action("scanLibrary", async () => { await api("/api/library/scan", {}); await pollScans(); });
+let libraryScanRunning = false, libraryPoll;
 async function pollScans() {
   const [thumbnails, library] = await Promise.all([api("/api/thumbnails/scan"), api("/api/library/scan")]);
   $("scanThumbs").disabled = thumbnails.running;
   $("scanStatus").textContent = thumbnails.total ? `${thumbnails.checked}/${thumbnails.total} checked · ${thumbnails.added} added · ${thumbnails.errors} failed` : "";
   $("scanLibrary").disabled = library.running;
-  $("libraryStatus").textContent = library.error || (library.checked ? `${library.checked} files checked · ${library.recorded} recorded${library.running ? " · scanning…" : ""}. Reload the show to refresh its download status.` : "");
+  $("libraryStatus").textContent = library.error || (library.running
+    ? `Scanning… ${library.checked.toLocaleString()} videos found`
+    : library.checked ? `${library.checked.toLocaleString()} videos found · ${library.recorded.toLocaleString()} recognised and marked as downloaded` : "");
+  const finished = libraryScanRunning && !library.running;
+  libraryScanRunning = library.running;
+  clearTimeout(libraryPoll);
+  if (library.running) libraryPoll = setTimeout(() => pollScans().catch(() => {}), 1500);
+  if (finished) {
+    await loadLibrary();
+    checkUrls();
+    if (catalog.showId || catalog.query) toast("Library scanned. Reload the show to refresh its download status.");
+  }
 }
+
+// Library view: download folder contents grouped by show.
+let libraryData = {shows: []}, libraryShown = [];
+const openLibraryShows = new Set();
+async function loadLibrary() {
+  libraryData = await api("/api/library");
+  const scanned = libraryData.scanned_at ? `scanned ${new Date(libraryData.scanned_at * 1000).toLocaleString()}` : "not scanned yet";
+  $("librarySummary").textContent = `${libraryData.total_videos.toLocaleString()} videos · ${libraryData.shows.length.toLocaleString()} shows · ${bytes(libraryData.total_size)} · ${scanned}`;
+  renderLibrary();
+}
+function renderLibrary() {
+  const needle = $("libraryFilter").value.trim().toLowerCase();
+  const sort = $("librarySort").value;
+  libraryShown = libraryData.shows.map(show => {
+    if (!needle || show.show.toLowerCase().includes(needle)) return {...show, matched: show.episodes, filtered: false};
+    const matched = show.episodes.filter(episode => episode.title.toLowerCase().includes(needle));
+    return matched.length ? {...show, matched, filtered: true} : null;
+  }).filter(Boolean);
+  const order = {count: (a, b) => b.count - a.count, size: (a, b) => b.size - a.size, latest: (a, b) => b.latest - a.latest};
+  if (order[sort]) libraryShown.sort((a, b) => order[sort](a, b) || a.show.localeCompare(b.show));
+  if (!libraryShown.length) {
+    $("libraryList").innerHTML = libraryData.shows.length
+      ? '<div class="empty">No shows or episodes match that filter.</div>'
+      : libraryData.scanned_at ? '<div class="empty">No videos found in the download folder.</div>'
+      : '<div class="empty">Scan your download folder to see what you already have.</div>';
+    return;
+  }
+  $("libraryList").innerHTML = libraryShown.map((show, index) => {
+    const count = show.filtered ? `${show.matched.length} of ${show.count} episodes` : `${show.count.toLocaleString()} episode${show.count === 1 ? "" : "s"}`;
+    const open = show.filtered || openLibraryShows.has(show.show);
+    return `<details class="lib-show" data-index="${index}" ${open ? "open" : ""}><summary><span class="name">${escapeHtml(show.show)}</span><span class="meta">${count}${show.size ? " · " + bytes(show.size) : ""}</span></summary>${open ? libraryEpisodes(show) : ""}</details>`;
+  }).join("");
+}
+function libraryEpisodes(show) {
+  const seasons = new Set(show.matched.map(episode => episode.season));
+  let lastSeason, html = "";
+  for (const episode of show.matched) {
+    if (seasons.size > 1 && episode.season !== lastSeason) {
+      html += `<div class="lib-season">${episode.season == null ? "No season" : "Season " + episode.season}</div>`;
+      lastSeason = episode.season;
+    }
+    const meta = episode.recent ? "just downloaded" : [episode.size ? bytes(episode.size) : "", episode.modified ? new Date(episode.modified * 1000).toLocaleDateString() : ""].filter(Boolean).join(" · ");
+    html += `<div class="lib-ep" title="${escapeHtml(episode.path)}"><span class="code">${escapeHtml(episodeCode(episode))}</span><span class="title">${escapeHtml(episode.title)}</span><span class="meta">${escapeHtml(meta)}</span></div>`;
+  }
+  return html;
+}
+$("libraryList").addEventListener("toggle", event => {
+  const details = event.target;
+  if (!details.matches(".lib-show")) return;
+  const show = libraryShown[Number(details.dataset.index)];
+  if (!show) return;
+  if (details.open) {
+    openLibraryShows.add(show.show);
+    if (!details.querySelector(".lib-ep")) details.insertAdjacentHTML("beforeend", libraryEpisodes(show));
+  } else openLibraryShows.delete(show.show);
+}, true);
+let libraryFilterTimer;
+$("libraryFilter").addEventListener("input", () => { clearTimeout(libraryFilterTimer); libraryFilterTimer = setTimeout(renderLibrary, 200); });
+$("librarySort").onchange = renderLibrary;
 $("toTop").onclick = () => window.scrollTo({top: 0, behavior: "smooth"});
 window.addEventListener("scroll", () => $("toTop").classList.toggle("show", window.scrollY > 400), {passive: true});
 setPref("roosterteeth");
-Promise.all([loadConfig(), refresh(), refreshBatches(), refreshFollows(), pollScans()]).catch(error => toast(error.message));
+Promise.all([loadConfig(), refresh(), refreshBatches(), refreshFollows(), pollScans(), loadLibrary()]).catch(error => toast(error.message));
 setInterval(() => { if (!document.hidden && !jobController) refresh(); }, 3000);
 let auxiliaryBusy = false;
 async function refreshAuxiliary() {

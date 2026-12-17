@@ -480,6 +480,90 @@ class ArchiveWorkflowTests(unittest.TestCase):
         self.assertNotIn("rt_metadata.included", fields)
         self.assertEqual(query["limit"], 50)
 
+    def write_video(self, relative, data=b"video"):
+        path = Path(self.config["output_dir"]) / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        return path
+
+    def scan_library(self):
+        self.assertEqual(self.client.post("/api/library/scan").json(), {"started": True})
+        for _ in range(200):
+            if not self.client.get("/api/library/scan").json()["running"]:
+                break
+            time.sleep(0.02)
+        status = self.client.get("/api/library/scan").json()
+        self.assertEqual(status["error"], "")
+        return status
+
+    def test_library_scan_groups_videos_by_show_and_records_history(self):
+        self.write_video("Red vs. Blue/Season 02/S02E03 - Club Wrecked [roosterteeth-123].mkv", b"x" * 10)
+        self.write_video("Red vs. Blue/Season 01/S01E01 - Why Are We Here [roosterteeth-1].mp4", b"x" * 5)
+        self.write_video("Red vs. Blue/Season 01/S01E01 - Why Are We Here [roosterteeth-1].nfo")
+        self.write_video("Achievement Hunter/Let's Play [dQw4w9WgXcQ].webm")
+        self.write_video("Loose Clip.mkv")
+        self.write_video(".hidden/Ignored [roosterteeth-9].mkv")
+        status = self.scan_library()
+        self.assertEqual((status["checked"], status["recorded"]), (4, 3))
+
+        library = self.client.get("/api/library").json()
+        self.assertIsNotNone(library["scanned_at"])
+        self.assertEqual(library["total_videos"], 4)
+        self.assertEqual(library["total_size"], 10 + 5 + 5 + 5)
+        self.assertEqual([show["show"] for show in library["shows"]],
+                         ["Achievement Hunter", "Red vs. Blue", app.LOOSE_FILES])
+        rvb = library["shows"][1]
+        self.assertEqual((rvb["count"], rvb["size"]), (2, 15))
+        first, second = rvb["episodes"]
+        self.assertEqual((first["season"], first["episode"], first["title"]), (1, 1, "Why Are We Here"))
+        self.assertEqual((second["season"], second["episode"], second["title"]), (2, 3, "Club Wrecked"))
+        self.assertEqual(second["video_id"], "roosterteeth-123")
+        self.assertEqual(library["shows"][0]["episodes"][0]["title"], "Let's Play")
+
+        done, _ = self.store.history(destination_id(app.current_target()))
+        self.assertTrue({"ia:roosterteeth-123", "ia:roosterteeth-1", "youtube:dQw4w9WgXcQ",
+                         "ia:youtube-dQw4w9WgXcQ"} <= done)
+        self.assertNotIn("ia:roosterteeth-9", done)
+
+    def test_library_check_reports_downloaded_queued_and_new_urls(self):
+        self.write_video("Red vs. Blue/Season 02/S02E03 - Club Wrecked [roosterteeth-123].mkv")
+        self.write_video("Mirror/Clip [youtube-abcdefghijk].mkv")
+        self.scan_library()
+        history_only = self.enqueue(url="https://archive.org/details/roosterteeth-77")
+        self.store.finish(history_only, [])
+        self.enqueue(url="https://archive.org/details/roosterteeth-555")
+        urls = ["https://archive.org/details/roosterteeth-123",
+                "https://www.youtube.com/watch?v=abcdefghijk",
+                "https://archive.org/details/roosterteeth-77",
+                "https://archive.org/details/roosterteeth-555",
+                "https://archive.org/details/roosterteeth-999",
+                "not a url", "  "]
+        results = self.client.post("/api/library/check", json={"urls": urls}).json()["results"]
+        self.assertEqual([r["status"] for r in results],
+                         ["downloaded", "downloaded", "downloaded", "queued", "new", "invalid"])
+        self.assertEqual((results[0]["show"], results[0]["season"], results[0]["episode"], results[0]["title"]),
+                         ("Red vs. Blue", 2, 3, "Club Wrecked"))
+        self.assertTrue(results[1]["on_disk"])
+        self.assertEqual(results[1]["show"], "Mirror")
+        self.assertFalse(results[2]["on_disk"])
+
+    def test_library_includes_jobs_finished_after_the_last_scan(self):
+        self.scan_library()
+        jid = self.enqueue(show="Example", season=2, episode=3)
+        self.store.update(jid, video_files=["Example/Season 02/S02E03 - Title [roosterteeth-123].mkv"])
+        self.store.finish(jid, [])
+        library = self.client.get("/api/library").json()
+        self.assertEqual(library["total_videos"], 1)
+        episode = library["shows"][0]["episodes"][0]
+        self.assertEqual((library["shows"][0]["show"], episode["title"], episode["recent"]), ("Example", "Title", True))
+        check = self.client.post("/api/library/check", json={"urls": ["https://archive.org/details/roosterteeth-123"]}).json()
+        self.assertTrue(check["results"][0]["on_disk"])
+        self.write_video("Example/Season 02/S02E03 - Title [roosterteeth-123].mkv")
+        self.scan_library()
+        library = self.client.get("/api/library").json()
+        self.assertEqual(library["total_videos"], 1)
+        self.assertNotIn("recent", library["shows"][0]["episodes"][0])
+
 
 if __name__ == "__main__":
     unittest.main()

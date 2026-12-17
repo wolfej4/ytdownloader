@@ -1094,28 +1094,145 @@ def check_followed_shows():
     return {"started": True}
 
 
+# --------------------------------------------------------------------------
+# Library — scans the active download folder, records recognised videos into
+# completed history, and keeps a by-show index of what is on disk.
+# --------------------------------------------------------------------------
 _library_state = {"running": False, "checked": 0, "recorded": 0, "error": ""}
 _library_lock = threading.Lock()
+_YOUTUBE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+_SEASON_DIR_RE = re.compile(r"^season\s*(\d+)$", re.IGNORECASE)
+_EPISODE_CODE_RE = re.compile(r"^S(\d+)E(\d+)\s*-\s*", re.IGNORECASE)
+LOOSE_FILES = "Other videos"
+
+
+def _video_id_keys(video_id):
+    """History keys for a bracketed yt-dlp id found in a filename."""
+    if not video_id:
+        return []
+    if _IA_ID_RE.match(video_id):
+        return url_keys("https://archive.org/details/" + video_id)
+    if _YOUTUBE_ID_RE.match(video_id):
+        return ["youtube:" + video_id, "ia:youtube-" + video_id]
+    return []
+
+
+def _library_entry(parts, size=None, modified=None):
+    """Describe one video from its path relative to the library root."""
+    filename = parts[-1]
+    folders = list(parts[:-1])
+    video_id = _bracket_id(filename)
+    stem = filename.rsplit(".", 1)[0]
+    if video_id:
+        stem = stem[:stem.rfind("[")].rstrip()
+    season = episode = None
+    code = _EPISODE_CODE_RE.match(stem)
+    if code:
+        season, episode = int(code.group(1)), int(code.group(2))
+        stem = stem[code.end():]
+    for folder in folders[1:]:
+        match = _SEASON_DIR_RE.match(folder.strip())
+        if match and season is None:
+            season = int(match.group(1))
+    return {"path": "/".join(parts), "show": folders[0] if folders else LOOSE_FILES,
+            "title": stem.strip() or filename, "season": season, "episode": episode,
+            "video_id": video_id or "", "keys": _video_id_keys(video_id),
+            "size": size, "modified": modified}
+
+
+def _walk_library(target):
+    """Yield (relative parts, size, modified) for every video in the destination."""
+    if target["kind"] == "smb":
+        _smb_open_session(target["host"], target["share"], target.get("username", ""),
+                          target.get("password", ""), target.get("domain", ""))
+        scandir, root = smbclient.scandir, smb_path(target)
+        join = lambda base, name: f"{base}\\{name}"
+    else:
+        root = target["path"]
+        if not Path(root).is_dir():
+            return
+        scandir, join = os.scandir, os.path.join
+    pending = [(root, ())]
+    while pending:
+        directory, parts = pending.pop()
+        try:
+            entries = list(scandir(directory))
+        except OSError as exc:
+            log.warning("Library scan could not read %s: %s", directory, exc)
+            continue
+        for entry in entries:
+            if entry.name.startswith("."):
+                continue
+            if entry.is_dir():
+                pending.append((join(directory, entry.name), (*parts, entry.name)))
+            elif entry.is_file() and entry.name.lower().endswith(VIDEO_EXTS):
+                try:
+                    info = entry.stat()
+                    size, modified = info.st_size, info.st_mtime
+                except OSError:
+                    size = modified = None
+                yield (*parts, entry.name), size, modified
 
 
 def _scan_library():
     target = current_target()
     destination = destination_id(target)
+    entries = []
     try:
-        for kind, dirpath, filename, _root in _iter_video_files(target):
-            video_id = _bracket_id(filename)
+        for parts, size, modified in _walk_library(target):
+            entry = _library_entry(parts, size, modified)
+            entries.append(entry)
             with _library_lock:
                 _library_state["checked"] += 1
-            if video_id and _IA_ID_RE.match(video_id):
-                store.record_existing(destination, url_keys("https://archive.org/details/" + video_id))
+            if entry["keys"]:
+                store.record_existing(destination, entry["keys"])
                 with _library_lock:
                     _library_state["recorded"] += 1
+        saved = {"scanned_at": time.time(), "entries": entries}
+        store.set_setting("library:" + destination, saved)
+        with _library_lock:
+            _library_cache[destination] = saved
     except Exception as exc:
+        log.warning("Library scan failed: %s", exc)
         with _library_lock:
             _library_state["error"] = str(exc)
     finally:
         with _library_lock:
             _library_state["running"] = False
+
+
+_library_cache: dict = {}
+
+
+def _saved_library(destination):
+    with _library_lock:
+        cached = _library_cache.get(destination)
+    if cached is None:
+        cached = store.setting("library:" + destination, None) or {}
+        with _library_lock:
+            _library_cache[destination] = cached
+    return cached
+
+
+def _library_entries(destination):
+    """Entries from the last scan plus videos delivered by jobs finished since."""
+    saved = _saved_library(destination)
+    entries = list(saved.get("entries", []))
+    scanned_at = saved.get("scanned_at")
+    known = {entry["path"] for entry in entries}
+    for job in store.finished_since(destination, scanned_at):
+        for relative in job.get("video_files", []):
+            parts = tuple(part for part in relative.replace("\\", "/").split("/") if part)
+            path = "/".join(parts)
+            if parts and path not in known:
+                known.add(path)
+                entries.append({**_library_entry(parts, None, job.get("finished")), "recent": True})
+    return scanned_at, entries
+
+
+def _episode_sort(entry):
+    return (entry["season"] is None, entry["season"] or 0, entry["episode"] is None,
+            entry["episode"] or 0, entry["title"].lower())
 
 
 @app.post("/api/library/scan")
@@ -1132,6 +1249,61 @@ def scan_library():
 def library_scan_status():
     with _library_lock:
         return dict(_library_state)
+
+
+@app.get("/api/library")
+def library():
+    """The download folder's contents, grouped by show folder."""
+    scanned_at, entries = _library_entries(destination_id(current_target()))
+    shows = {}
+    for entry in entries:
+        shows.setdefault(entry["show"], []).append({key: value for key, value in entry.items() if key != "keys"})
+    result = []
+    for name, episodes in shows.items():
+        episodes.sort(key=_episode_sort)
+        result.append({"show": name, "count": len(episodes),
+                       "size": sum(episode["size"] or 0 for episode in episodes),
+                       "latest": max((episode["modified"] or 0 for episode in episodes), default=0),
+                       "episodes": episodes})
+    result.sort(key=lambda show: (show["show"] == LOOSE_FILES, show["show"].lower()))
+    with _library_lock:
+        running = _library_state["running"]
+    return {"scanned_at": scanned_at, "scanning": running, "shows": result,
+            "total_videos": len(entries), "total_size": sum(entry["size"] or 0 for entry in entries)}
+
+
+class LibraryCheckRequest(BaseModel):
+    urls: list[str] = Field(default_factory=list, max_length=1000)
+
+
+@app.post("/api/library/check")
+def check_library(req: LibraryCheckRequest):
+    """Report whether each URL is already downloaded, queued, or new."""
+    destination = destination_id(current_target())
+    done, pending = store.history(destination)
+    _scanned_at, entries = _library_entries(destination)
+    on_disk = {key: entry for entry in entries for key in entry["keys"]}
+    results = []
+    for url in req.urls:
+        url = url.strip()
+        if not url:
+            continue
+        parsed = urlsplit(url)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            results.append({"url": url, "status": "invalid"})
+            continue
+        keys = url_keys(url)
+        if keys[0].startswith("youtube:"):
+            keys.append("ia:youtube-" + keys[0].removeprefix("youtube:"))
+        file = next((on_disk[key] for key in keys if key in on_disk), None)
+        status = ("downloaded" if file or done.intersection(keys)
+                  else "queued" if pending.intersection(keys) else "new")
+        result = {"url": url, "status": status, "on_disk": bool(file)}
+        if file:
+            result.update(show=file["show"], title=file["title"], season=file["season"],
+                          episode=file["episode"], path=file["path"])
+        results.append(result)
+    return {"results": results}
 
 
 class SmbConnectRequest(BaseModel):
