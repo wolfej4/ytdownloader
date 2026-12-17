@@ -634,6 +634,17 @@ class ArchiveWorkflowTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/jobs?sort=id;DROP TABLE jobs").status_code, 400)
         self.assertEqual(self.client.get("/downloads").status_code, 200)
 
+    def test_pages_link_content_versioned_assets_and_revalidate(self):
+        for page, scripts in (("/", ("common.js", "app.js")), ("/downloads", ("common.js", "downloads.js"))):
+            response = self.client.get(page)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.headers["cache-control"], "no-cache")
+            for name in (*scripts, "style.css"):
+                digest = app.hashlib.sha256((app.APP_DIR / "static" / name).read_bytes()).hexdigest()[:12]
+                self.assertIn(f'"/static/{name}?v={digest}"', response.text)
+            self.assertNotIn('.js"', response.text)
+        self.assertEqual(self.client.get("/static/app.js?v=anything").status_code, 200)
+
 
 if __name__ == "__main__":
     unittest.main()

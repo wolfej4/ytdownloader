@@ -7,6 +7,7 @@ Run:  python app.py    then open  http://127.0.0.1:8765
 """
 
 import base64
+import hashlib
 import json
 import logging
 import os
@@ -26,7 +27,7 @@ import requests
 import smbclient
 
 from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -1366,14 +1367,33 @@ def smb_disconnect() -> dict:
     return {"connected": False, "output_dir": config["output_dir"]}
 
 
+_ASSET_RE = re.compile(r'"(/static/[\w.-]+\.(?:js|css))"')
+
+
+def _page(name):
+    """Serve a page whose script and style links carry a content hash.
+
+    After an update, browsers fetch the new files instead of mixing a fresh
+    page with a cached older script.
+    """
+    html = (APP_DIR / "static" / name).read_text(encoding="utf-8")
+
+    def versioned(match):
+        asset = APP_DIR / match.group(1).lstrip("/")
+        digest = hashlib.sha256(asset.read_bytes()).hexdigest()[:12] if asset.is_file() else "missing"
+        return f'"{match.group(1)}?v={digest}"'
+
+    return HTMLResponse(_ASSET_RE.sub(versioned, html), headers={"Cache-Control": "no-cache"})
+
+
 @app.get("/")
-def index() -> FileResponse:
-    return FileResponse(str(APP_DIR / "static" / "index.html"))
+def index() -> HTMLResponse:
+    return _page("index.html")
 
 
 @app.get("/downloads")
-def downloads_page() -> FileResponse:
-    return FileResponse(str(APP_DIR / "static" / "downloads.html"))
+def downloads_page() -> HTMLResponse:
+    return _page("downloads.html")
 
 
 app.mount("/static", StaticFiles(directory=str(APP_DIR / "static")), name="static")
