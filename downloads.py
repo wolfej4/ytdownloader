@@ -21,6 +21,8 @@ import smbclient
 log = logging.getLogger("rt-grabber.downloads")
 VIDEO_EXTS = {".mkv", ".mp4", ".webm", ".mov", ".avi"}
 PROGRESS = "@@PROG@@"
+DISCORD_COLORS = {"information": 0x5B8DEF, "warning": 0xD9A441, "failure": 0xD72B32}
+DISCORD_ICONS = {"warning": "\u26a0\ufe0f ", "failure": "\u274c "}
 FILE = "@@FILE@@"
 
 
@@ -352,7 +354,8 @@ class DownloadManager:
                         total = progress.get("total_bytes") or progress.get("total_bytes_estimate") or 0
                         updates.update(downloaded_bytes=downloaded, total_bytes=total,
                                        percent=100 * downloaded / total if total else 0,
-                                       speed=progress.get("_speed_str") or "", eta=progress.get("_eta_str") or "")
+                                       speed=progress.get("_speed_str") or "", eta=progress.get("_eta_str") or "",
+                                       speed_bps=progress.get("speed"), eta_seconds=progress.get("eta"))
                     except (TypeError, ValueError):
                         log.debug("Could not parse progress line")
                 elif line.startswith(FILE):
@@ -460,21 +463,50 @@ class DownloadManager:
         return total
 
     def notify(self, title, message, tag="information"):
-        url = self.config.get("ntfy_url", "").strip()
-        if not url:
+        """Publish to every configured channel. True when all of them accepted it."""
+        channels = []
+        if self.config.get("ntfy_url", "").strip():
+            channels.append(("ntfy", self._send_ntfy))
+        if self.config.get("discord_webhook_url", "").strip():
+            channels.append(("Discord", self._send_discord))
+        if not channels:
             return False
+        errors = []
+        for name, send in channels:
+            try:
+                send(title, message, tag)
+            except requests.RequestException as exc:
+                errors.append(f"{name}: {exc}")
+                log.warning("%s notification failed: %s", name, exc)
+        self.last_notification_error = "; ".join(errors)
+        return not errors
+
+    def _send_ntfy(self, title, message, tag):
         headers = {"Title": title.encode("ascii", "replace").decode(), "Tags": tag}
         if self.config.get("ntfy_token"):
             headers["Authorization"] = "Bearer " + self.config["ntfy_token"]
-        try:
-            response = requests.post(url, data=message.encode("utf-8"), headers=headers, timeout=10)
-            response.raise_for_status()
-            self.last_notification_error = ""
-            return True
-        except requests.RequestException as exc:
-            self.last_notification_error = str(exc)
-            log.warning("Notification failed: %s", exc)
-            return False
+        response = requests.post(self.config["ntfy_url"].strip(), data=message.encode("utf-8"),
+                                 headers=headers, timeout=10)
+        response.raise_for_status()
+
+    def _send_discord(self, title, message, tag):
+        payload = {
+            "username": "RT Grabber",
+            "embeds": [{"title": DISCORD_ICONS.get(tag, "") + title[:240], "description": message[:4000],
+                        "color": DISCORD_COLORS.get(tag, DISCORD_COLORS["information"])}],
+            # Titles come from catalogs and URLs; never let them ping anyone.
+            "allowed_mentions": {"parse": []},
+        }
+        url = self.config["discord_webhook_url"].strip()
+        response = requests.post(url, json=payload, timeout=10)
+        if response.status_code == 429:
+            try:
+                wait = float(response.json().get("retry_after", 1))
+            except (ValueError, AttributeError):
+                wait = 1
+            time.sleep(min(max(wait, 0), 5))
+            response = requests.post(url, json=payload, timeout=10)
+        response.raise_for_status()
 
     def notify_batch(self, batch_id):
         with self.notification_lock:

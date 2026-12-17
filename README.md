@@ -50,11 +50,11 @@ Open `http://127.0.0.1:8765`. On Windows, `winget install Gyan.FFmpeg` is one wa
 3. Paste one URL per line, or use Browse RT Archive to open a show. A show loads in pages of 500 catalog records. Use **Load next page** or **Load all remaining** to browse beyond 5,000 records.
 4. Filter the loaded records by title, season, year, available source, or download status. Title search against the remote catalog is a case-sensitive prefix search with common capitalization variants. Local title filtering matches anywhere in loaded titles.
 5. Choose Website or YouTube globally, with per-episode overrides. The other available source is selected when the preferred source is absent. **Select all** selects matching loaded episodes across display pages. **Select missing** selects matching loaded episodes with neither completed history nor an existing job. Use **Queue selected** to submit them.
-6. Follow progress in Transfers or Batch progress. Search transfer titles, shows, URLs, and errors. Logs, retry times, byte progress, and per-job controls remain available after restart.
+6. Follow progress on the **Downloads** page (`/downloads`, linked at the top of every page). Sort transfers by newest or oldest, most or least complete, time left, speed, size, status, or title, and search titles, shows, URLs, and errors. The page also shows the combined download speed and batch progress. Logs, retry times, byte progress, and per-job controls remain available after restart. The main page keeps a short summary of what is downloading now, with a pause/resume button.
 
 Filters operate on loaded catalog records. Load all pages before selecting an entire show. The displayed loaded, matching, and selected counts make the selection scope visible. Some catalog episodes have no archived source and cannot be queued. Website and YouTube mirrors are merged when their catalog links identify the same episode.
 
-The transfer list requests 50 jobs at a time. Search, status totals, and batch summaries use indexed database fields. Logs load when their Log panel is opened. Live progress updates reuse existing transfer cards, preserving open logs and focused controls. Automatic polling pauses while the browser tab is hidden and refreshes when it becomes visible. Workers continue downloading in the background.
+The transfer list requests 50 jobs at a time and sorts on the server, so ordering covers every page, not just the visible one. Search, status totals, and batch summaries use indexed database fields. Logs load when their Log panel is opened. Live progress updates reuse existing transfer cards, preserving open logs and focused controls. Automatic polling pauses while the browser tab is hidden and refreshes when it becomes visible. Workers continue downloading in the background.
 
 ## Recovery, duplicate handling, and delivery
 
@@ -98,13 +98,15 @@ The NFO contains the supplied or extracted title, description, release date, sho
 
 **Scan for missing thumbnails** looks for videos with archive identifiers, adds missing JPG sidecars, and fetches available catalog artwork. Its status reports files checked, additions, and failures. Catalog and Internet Archive availability determine which artwork can be retrieved.
 
-## Following shows and ntfy
+## Following shows and notifications
 
 Browse to a show, choose a check interval and the **Queue newly archived episodes** option, then click **Follow this show**. The default interval is six hours. The first successful check records the current archived catalog as a baseline. Later checks detect newly archived episodes, including previously unavailable episodes that acquire an archive link.
 
 Automatic queuing starts disabled. Enabling it queues newly detected episodes using the selected source preference and the current destination settings. Existing episodes can be queued through the browser. Follow the same show again to update its preference, interval, or automatic queue setting. **Check now** checks followed shows immediately. **Unfollow** removes its subscription.
 
-Save a complete ntfy topic URL, such as `https://ntfy.example.com/rt-grabber`, and an access token if your server requires it. Leave the token field blank to retain the saved token, or use **Clear saved token**. **Send test notification** verifies the saved configuration. Notifications cover new episodes, final job failures, storage pauses, and finished batches. Notification failures appear in the interface and server logs without changing a successful download into a failure. An empty topic URL disables publishing.
+Save a complete ntfy topic URL, such as `https://ntfy.example.com/rt-grabber`, and an access token if your server requires it. Leave the token field blank to retain the saved token, or use **Clear saved token**. **Send test notification** verifies the saved configuration. Notifications cover new episodes, final job failures, storage pauses, and finished batches. Notification failures appear in the interface and server logs without changing a successful download into a failure. An empty topic URL disables ntfy.
+
+To post to Discord, open a channel's **Edit Channel → Integrations → Webhooks**, create a webhook, copy its URL (`https://discord.com/api/webhooks/…`), paste it into **Discord webhook URL**, and save. The URL works like a password, so it stays hidden after saving; leave the field blank to keep it, or use **Remove Discord webhook**. Discord and ntfy can be used together; each notification goes to every configured service. Discord messages arrive as colored embeds (red for failures, amber for storage warnings) and never mention or ping anyone.
 
 ## Storage checks and Proxmox
 

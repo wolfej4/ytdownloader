@@ -1,37 +1,3 @@
-const $ = id => document.getElementById(id);
-const escapeHtml = value => String(value ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;"}[c]));
-const bytes = value => {
-  if (!value) return "0 B";
-  const unit = Math.min(3, Math.floor(Math.log(value) / Math.log(1024)));
-  return `${(value / 1024 ** unit).toFixed(unit ? 1 : 0)} ${["B", "KiB", "MiB", "GiB"][unit]}`;
-};
-function toast(message) {
-  $("toast").textContent = message;
-  $("toast").classList.add("show");
-  clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => $("toast").classList.remove("show"), 4000);
-}
-async function api(path, body, method = "POST", signal) {
-  const options = body === undefined ? {method: "GET"} : {method, headers: {"Content-Type":"application/json"}, body: JSON.stringify(body)};
-  if (signal) options.signal = signal;
-  const response = await fetch(path, options);
-  const data = await response.json();
-  if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : "The request failed. Check your settings.");
-  return data;
-}
-function action(id, handler) {
-  $(id).onclick = async () => {
-    const button = $(id);
-    button.disabled = true;
-    try { await handler(); }
-    catch (error) { toast(error.message); }
-    finally {
-      button.disabled = false;
-      if (["loadMoreEpisodes", "loadAllEpisodes", "queueSelected"].includes(id)) renderEpisodes();
-    }
-  };
-}
-
 const settingFields = {
   output_dir: "outputDir", staging_dir: "stagingDir", min_free_gb: "minFree", max_retries: "maxRetries",
   retry_delay_seconds: "retryDelay", bandwidth_limit: "bandwidth", ntfy_url: "ntfyUrl",
@@ -42,6 +8,8 @@ async function loadConfig() {
   for (const [key, id] of Object.entries(settingFields)) $(id).value = config[key] ?? "";
   $("workerCount").value = config.max_workers;
   $("ntfyToken").placeholder = config.ntfy_token_set ? "Saved token — leave blank to keep" : "Optional access token";
+  $("discordWebhook").placeholder = config.discord_webhook_set ? "Saved webhook — leave blank to keep" : "https://discord.com/api/webhooks/…";
+  $("clearDiscord").disabled = !config.discord_webhook_set;
   $("pills").innerHTML = ["yt_dlp", "ffmpeg"].map(key => `<span class="pill ${config[key + "_ok"] ? "good" : "bad"}">${key.replace("_", "-")} ${config[key + "_ok"] ? "ready" : "missing"}</span>`).join(" ");
   const smb = config.smb || {};
   $("smbStatus").textContent = config.smb_connected ? `Connected — //${smb.host}/${smb.share}` : smb.host ? "Saved share — disconnected" : "Local storage";
@@ -52,12 +20,15 @@ action("saveSettings", async () => {
   const settings = {};
   for (const [key, id] of Object.entries(settingFields)) settings[key] = $(id).type === "number" ? Number($(id).value) : $(id).value.trim();
   if ($("ntfyToken").value) settings.ntfy_token = $("ntfyToken").value;
+  if ($("discordWebhook").value.trim()) settings.discord_webhook_url = $("discordWebhook").value.trim();
   await api("/api/config", settings);
   $("ntfyToken").value = "";
+  $("discordWebhook").value = "";
   await loadConfig(); await loadLibrary();
   toast("Settings saved. Existing jobs keep their destination and staging location.");
 });
 action("clearNtfyToken", async () => { await api("/api/config", {ntfy_token: ""}); await loadConfig(); toast("Saved token cleared."); });
+action("clearDiscord", async () => { await api("/api/config", {discord_webhook_url: ""}); await loadConfig(); toast("Discord webhook removed."); }, () => loadConfig().catch(() => {}));
 action("testNtfy", async () => { await api("/api/notifications/test", {}); toast("Test notification sent."); });
 action("checkStorage", async () => {
   const result = await api("/api/storage");
@@ -272,8 +243,8 @@ $("selectAllEpisodes").onchange = event => { filteredEpisodes().forEach(episode 
 $("selectMissing").onclick = () => { filteredEpisodes().forEach(episode => episode.checked = episode.download_status === "missing" && Boolean(episode.selected)); renderEpisodes(); };
 $("previousEpisodes").onclick = () => { episodePage--; renderEpisodes(); };
 $("nextEpisodes").onclick = () => { episodePage++; renderEpisodes(); };
-action("loadMoreEpisodes", () => loadCatalogPage());
-action("loadAllEpisodes", () => loadCatalogPage(true));
+action("loadMoreEpisodes", () => loadCatalogPage(), renderEpisodes);
+action("loadAllEpisodes", () => loadCatalogPage(true), renderEpisodes);
 $("episodeList").addEventListener("change", event => {
   if (event.target.matches(".ep-check")) { currentEpisodes[Number(event.target.dataset.idx)].checked = event.target.checked; renderEpisodes(); }
 });
@@ -293,7 +264,7 @@ async function queueSelected() {
   });
   renderEpisodes(); await refresh();
 }
-action("queueSelected", () => queueSelected());
+action("queueSelected", () => queueSelected(), renderEpisodes);
 
 action("followShow", async () => {
   await api("/api/follows", {show_id: catalog.showId, title: catalog.title, preference: currentPref, interval_hours: Number($("followHours").value), auto_queue: $("followAuto").checked});
@@ -311,156 +282,6 @@ $("follows").addEventListener("click", async event => {
   catch (error) { toast(error.message); }
 });
 
-let jobOffset = 0, queuePaused = false, jobGeneration = 0, lastDoneCount = null;
-let jobController = null;
-const jobPageSize = 50;
-function transferStats(job) {
-  const progress = job.status === "uploading"
-    ? "Copying " + bytes(job.upload_bytes) + " / " + bytes(job.upload_total_bytes)
-    : bytes(job.downloaded_bytes) + (job.total_bytes ? " / " + bytes(job.total_bytes) : "");
-  return progress + " " + (job.speed || "") + (job.eta ? " · ETA " + job.eta : "")
-    + " · attempt " + job.attempts
-    + (job.status === "retry_wait" ? " · retry " + new Date(job.next_attempt_at * 1000).toLocaleTimeString() : "");
-}
-function cardStructure(job) {
-  return JSON.stringify([job.status, job.title, job.show, job.url, job.error, job.attempts,
-    job.download_complete, job.next_attempt_at, Boolean(job.has_log || job.log?.length)]);
-}
-function row(job) {
-  const active = ["queued", "running", "uploading", "paused", "retry_wait"].includes(job.status);
-  const retry = ["error", "cancelled"].includes(job.status);
-  const button = (operation, text, title = "") => `<button class="job-btn" data-action="${operation}" data-job-id="${job.id}" title="${title}">${text}</button>`;
-  const hasLog = job.has_log || job.log?.length;
-  return `<div class="job ${job.status}" data-job-id="${job.id}">
-    <div class="job-top">
-      <div style="min-width:0;flex:1">
-        <div class="job-title">${escapeHtml(job.title || job.show || "Resolving…")}</div>
-        <div class="job-url">${escapeHtml(job.url)}</div>
-      </div>
-      <div class="job-right">
-        ${active ? button("cancel", "Cancel") : ""}
-        ${retry ? button("retry", job.download_complete ? "Retry upload" : "Retry") : ""}
-        ${!active ? button("remove", "Remove", "Remove this job and its staged files. Completed history is retained.") : ""}
-        <span class="job-state ${job.status}">${escapeHtml(job.status.replace("_", " "))}</span>
-      </div>
-    </div>
-    <div class="bar"><span style="width:${Math.max(0, Math.min(100, job.percent || 0))}%"></span></div>
-    <div class="stats">${escapeHtml(transferStats(job))}</div>
-    ${job.error ? `<div class="err">${escapeHtml(job.error)}</div>` : ""}
-    ${hasLog ? `<details data-log="${job.id}"><summary>Log</summary><pre>${escapeHtml(job.log?.join("\n") || "Open to load log output.")}</pre></details>` : ""}
-  </div>`;
-}
-function renderJobs(jobs) {
-  const container = $("jobs");
-  if (!jobs.length) {
-    const empty = container.querySelector(".empty");
-    if (empty) empty.textContent = "No matching transfers.";
-    else container.innerHTML = '<div class="empty">No matching transfers.</div>';
-    return;
-  }
-  const oldCards = [...container.querySelectorAll(".job[data-job-id]")];
-  const byId = new Map(oldCards.map(card => [card.dataset.jobId, card]));
-  const sameOrder = oldCards.length === jobs.length && jobs.every((job, i) => job.id === oldCards[i].dataset.jobId);
-  const cards = jobs.map(job => {
-    const previous = byId.get(job.id);
-    const structure = cardStructure(job);
-    if (previous && previous.dataset.structure === structure) {
-      const width = `${Math.max(0, Math.min(100, job.percent || 0))}%`;
-      const bar = previous.querySelector(".bar > span");
-      if (bar.style.width !== width) bar.style.width = width;
-      const stats = previous.querySelector(".stats");
-      const text = transferStats(job);
-      if (stats.textContent !== text) stats.textContent = text;
-      return previous;
-    }
-    const template = document.createElement("template");
-    template.innerHTML = row(job);
-    const card = template.content.firstElementChild;
-    card.dataset.structure = structure;
-    const oldLog = previous?.querySelector("details[data-log]");
-    const newLog = card.querySelector("details[data-log]");
-    if (oldLog?.open && newLog) {
-      newLog.open = true;
-      newLog.querySelector("pre").textContent = oldLog.querySelector("pre").textContent;
-    }
-    if (sameOrder && previous) previous.replaceWith(card);
-    return card;
-  });
-  if (!sameOrder) container.replaceChildren(...cards);
-}
-async function loadJobLog(details) {
-  if (details.logRequest) return details.logRequest;
-  details.logRequest = api(`/api/jobs/${encodeURIComponent(details.dataset.log)}/logs`)
-    .then(result => {
-      if (!details.isConnected || !details.open) return;
-      const pre = details.querySelector("pre");
-      const text = result.log.join("\n") || "No log output yet.";
-      if (pre.textContent !== text) pre.textContent = text;
-    })
-    .catch(error => {
-      if (details.isConnected && details.open) details.querySelector("pre").textContent = error.message;
-    })
-    .finally(() => { details.logRequest = null; });
-  return details.logRequest;
-}
-$("jobs").addEventListener("toggle", event => {
-  if (event.target.matches("details[data-log][open]")) loadJobLog(event.target);
-}, true);
-
-async function refresh() {
-  const generation = ++jobGeneration;
-  jobController?.abort();
-  const controller = new AbortController();
-  jobController = controller;
-  try {
-    const params = new URLSearchParams({limit: jobPageSize, offset: jobOffset,
-      q: $("jobSearch").value, status: $("jobStatus").value, include_logs: "false"});
-    const result = await api("/api/jobs?" + params, undefined, "GET", controller.signal);
-    if (generation !== jobGeneration) return;
-    queuePaused = result.paused;
-    const done = result.counts.done || 0;
-    if (lastDoneCount !== null && done > lastDoneCount) {
-      loadLibrary().catch(() => {});
-      if (pastedUrls().length) checkUrls();
-    }
-    lastDoneCount = done;
-    $("pauseQueue").textContent = queuePaused ? "Resume queue" : "Pause queue";
-    $("pauseReason").textContent = result.pause_reason || result.notification_error || "";
-    $("queueSummary").innerHTML = Object.entries(result.counts).filter(([, count]) => count).map(([state, count]) => `<span>${count.toLocaleString()} ${state.replace("_", " ")}</span>`).join("") + `<span>${bytes(result.completed_bytes)} delivered</span>`;
-    renderJobs(result.jobs);
-    for (const details of $("jobs").querySelectorAll("details[data-log][open]")) loadJobLog(details);
-    $("previousJobs").disabled = jobOffset === 0;
-    $("nextJobs").disabled = jobOffset + jobPageSize >= result.total;
-    $("jobPage").textContent = result.total ? `${jobOffset + 1}–${Math.min(jobOffset + jobPageSize, result.total)} of ${result.total.toLocaleString()}` : "0 transfers";
-    if (jobOffset >= result.total && jobOffset) { jobOffset = 0; await refresh(); }
-  } catch (error) {
-    if (error.name !== "AbortError") $("pauseReason").textContent = error.message;
-  } finally {
-    if (jobController === controller) jobController = null;
-  }
-}
-action("pauseQueue", async () => { await api(queuePaused ? "/api/queue/resume" : "/api/queue/pause", {}); await refresh(); });
-let jobTimer;
-$("jobSearch").addEventListener("input", () => { clearTimeout(jobTimer); jobTimer = setTimeout(() => { jobOffset = 0; refresh(); }, 250); });
-$("jobStatus").onchange = () => { jobOffset = 0; refresh(); };
-$("previousJobs").onclick = () => { jobOffset = Math.max(0, jobOffset - jobPageSize); refresh(); };
-$("nextJobs").onclick = () => { jobOffset += jobPageSize; refresh(); };
-$("jobs").addEventListener("click", async event => {
-  const button = event.target.closest("[data-action]");
-  if (!button) return;
-  button.disabled = true;
-  try {
-    const {action: operation, jobId} = button.dataset;
-    await api(operation === "remove" ? `/api/jobs/${jobId}` : `/api/jobs/${jobId}/${operation}`, {}, operation === "remove" ? "DELETE" : "POST");
-    await refresh();
-  } catch (error) { toast(error.message); }
-  finally { button.disabled = false; }
-});
-for (const [id, path] of [["clear", "/api/jobs/clear"], ["clearDone", "/api/jobs/clear/done"], ["retryFailed", "/api/jobs/retry/failed"]]) action(id, async () => { await api(path, {}); await refresh(); });
-async function refreshBatches() {
-  const {batches} = await api("/api/batches?limit=30");
-  $("batches").innerHTML = batches.slice(0, 30).map(batch => `<div class="batch">${new Date(batch.queued_at * 1000).toLocaleString()} · ${batch.done.toLocaleString()} / ${batch.total.toLocaleString()} completed · ${batch.error} failed · ${batch.active} pending · ${bytes(batch.bytes)}</div>`).join("") || "No batches yet.";
-}
 action("scanThumbs", async () => { await api("/api/thumbnails/scan", {}); await pollScans(); });
 action("scanLibrary", async () => { await api("/api/library/scan", {}); await pollScans(); });
 let libraryScanRunning = false, libraryPoll;
@@ -541,16 +362,44 @@ $("libraryList").addEventListener("toggle", event => {
 let libraryFilterTimer;
 $("libraryFilter").addEventListener("input", () => { clearTimeout(libraryFilterTimer); libraryFilterTimer = setTimeout(renderLibrary, 200); });
 $("librarySort").onchange = renderLibrary;
-$("toTop").onclick = () => window.scrollTo({top: 0, behavior: "smooth"});
-window.addEventListener("scroll", () => $("toTop").classList.toggle("show", window.scrollY > 400), {passive: true});
+
+// Compact download status; the full monitor lives at /downloads.
+let queuePaused = false, lastDoneCount = null, summaryBusy = false;
+async function refresh() {
+  if (summaryBusy) return;
+  summaryBusy = true;
+  try {
+    const result = await api("/api/jobs?" + new URLSearchParams({limit: 5, sort: "status", include_logs: "false"}));
+    queuePaused = result.paused;
+    const done = result.counts.done || 0;
+    if (lastDoneCount !== null && done > lastDoneCount) {
+      loadLibrary().catch(() => {});
+      if (pastedUrls().length) checkUrls();
+    }
+    lastDoneCount = done;
+    $("pauseQueue").textContent = queuePaused ? "Resume queue" : "Pause queue";
+    $("pauseReason").textContent = result.pause_reason || result.notification_error || "";
+    $("queueSummary").innerHTML = queueSummary(result);
+    const working = ["queued", "running", "uploading", "retry_wait"].reduce((sum, state) => sum + (result.counts[state] || 0), 0);
+    $("navActive").textContent = working ? working.toLocaleString() : "";
+    const active = result.jobs.filter(job => ["running", "uploading", "retry_wait"].includes(job.status))
+      .sort((a, b) => (b.percent || 0) - (a.percent || 0));
+    $("activeJobs").innerHTML = active.map(job => `<div class="mini-job"><span class="title">${escapeHtml(job.title || job.show || job.url)}</span><span class="meta">${escapeHtml(jobProgressText(job))}</span><div class="bar"><span style="width:${Math.max(0, Math.min(100, job.percent || 0))}%"></span></div></div>`).join("")
+      || '<p class="browse-meta">Nothing downloading right now.</p>';
+  } catch (error) {
+    $("pauseReason").textContent = error.message;
+  } finally { summaryBusy = false; }
+}
+action("pauseQueue", async () => { await api(queuePaused ? "/api/queue/resume" : "/api/queue/pause", {}); await refresh(); });
+
 setPref("roosterteeth");
-Promise.all([loadConfig(), refresh(), refreshBatches(), refreshFollows(), pollScans(), loadLibrary()]).catch(error => toast(error.message));
-setInterval(() => { if (!document.hidden && !jobController) refresh(); }, 3000);
+Promise.all([loadConfig(), refresh(), refreshFollows(), pollScans(), loadLibrary()]).catch(error => toast(error.message));
+setInterval(() => { if (!document.hidden) refresh(); }, 3000);
 let auxiliaryBusy = false;
 async function refreshAuxiliary() {
   if (document.hidden || auxiliaryBusy) return;
   auxiliaryBusy = true;
-  try { await Promise.all([refreshBatches(), refreshFollows(), pollScans()]); }
+  try { await Promise.all([refreshFollows(), pollScans()]); }
   catch { /* Keep the last successful auxiliary state. */ }
   finally { auxiliaryBusy = false; }
 }

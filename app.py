@@ -31,7 +31,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from downloads import DownloadManager, destination_id, smb_path, url_keys
-from state import ACTIVE, FINISHED, JobStore
+from state import ACTIVE, FINISHED, JOB_SORTS, JobStore
 
 # --------------------------------------------------------------------------
 # Config
@@ -65,7 +65,7 @@ DEFAULTS = {
     "output_dir": DEFAULT_OUTPUT, "max_workers": 3,
     "staging_dir": os.environ.get("STAGING_DIR", str(CONFIG_DIR / "staging")),
     "min_free_gb": 5.0, "max_retries": 3, "retry_delay_seconds": 10,
-    "bandwidth_limit": "", "ntfy_url": "", "ntfy_token": "",
+    "bandwidth_limit": "", "ntfy_url": "", "ntfy_token": "", "discord_webhook_url": "",
     "pool_status_file": os.environ.get("POOL_STATUS_FILE", ""), "pool_max_percent": 95.0,
 }
 _config_lock = threading.RLock()
@@ -765,6 +765,7 @@ class ConfigRequest(BaseModel):
     bandwidth_limit: str | None = None
     ntfy_url: str | None = None
     ntfy_token: str | None = None
+    discord_webhook_url: str | None = None
     pool_status_file: str | None = None
     pool_max_percent: float | None = Field(None, ge=50, le=99.9)
 
@@ -799,12 +800,17 @@ def prepare_items(items):
     return prepared
 
 
+SECRET_SETTINGS = ("smb", "ntfy_token", "discord_webhook_url")
+DISCORD_HOSTS = ("discord.com", "discordapp.com", "canary.discord.com", "ptb.discord.com")
+
+
 @app.get("/api/config")
 def get_config() -> dict:
-    result = {key: value for key, value in config.items() if key not in ("smb", "ntfy_token")}
+    result = {key: value for key, value in config.items() if key not in SECRET_SETTINGS}
     smb = config.get("smb", {})
     result.update(yt_dlp_ok=shutil.which(YT_DLP) is not None, ffmpeg_ok=shutil.which(FFMPEG_BIN) is not None,
                   smb_connected=_smb_connected, ntfy_token_set=bool(config.get("ntfy_token")),
+                  discord_webhook_set=bool(config.get("discord_webhook_url")),
                   smb={key: value for key, value in smb.items() if key != "password"})
     return result
 
@@ -830,6 +836,12 @@ def set_config(req: ConfigRequest) -> dict:
         parsed = urlsplit(updates["ntfy_url"])
         if parsed.scheme not in ("http", "https") or not parsed.hostname or not parsed.path.strip("/"):
             raise HTTPException(400, "Enter a full ntfy topic URL such as https://ntfy.example.com/rt-grabber")
+    if updates.get("discord_webhook_url"):
+        updates["discord_webhook_url"] = updates["discord_webhook_url"].strip()
+        parsed = urlsplit(updates["discord_webhook_url"])
+        if (parsed.scheme != "https" or (parsed.hostname or "").lower() not in DISCORD_HOSTS
+                or not parsed.path.startswith("/api/webhooks/") or len(parsed.path.strip("/").split("/")) < 4):
+            raise HTTPException(400, "Paste a Discord webhook URL such as https://discord.com/api/webhooks/…")
     with _config_lock:
         save_config({**config, **updates})
         config.update(updates)
@@ -866,11 +878,14 @@ def public_job(job, include_logs=True):
 
 @app.get("/api/jobs")
 def list_jobs(q: str = "", status: str = "", offset: int = Query(0, ge=0),
-              limit: int | None = Query(None, ge=1, le=5000), include_logs: bool = True) -> dict:
-    page, total = store.job_page(q, status, offset, limit)
+              limit: int | None = Query(None, ge=1, le=5000), include_logs: bool = True,
+              sort: str = "newest") -> dict:
+    if sort not in JOB_SORTS:
+        raise HTTPException(400, "Unknown sort order")
+    page, total = store.job_page(q, status, offset, limit, sort)
     counts, completed_bytes = store.summary()
     return {"jobs": [public_job(job, include_logs) for job in page], "total": total, "counts": counts,
-            "completed_bytes": completed_bytes,
+            "completed_bytes": completed_bytes, "transfer_rate": store.transfer_rate(),
             "paused": manager.runtime_paused or store.setting("paused", False),
             "pause_reason": manager.storage_error or store.setting("pause_reason", ""),
             "notification_error": manager.last_notification_error}
@@ -911,8 +926,8 @@ def get_storage():
 
 @app.post("/api/notifications/test")
 def test_notification():
-    if not config.get("ntfy_url"):
-        raise HTTPException(400, "Save an ntfy topic URL first")
+    if not config.get("ntfy_url") and not config.get("discord_webhook_url"):
+        raise HTTPException(400, "Save an ntfy topic URL or a Discord webhook first")
     if not manager.notify("RT Grabber", "Test notification from RT Grabber"):
         raise HTTPException(502, manager.last_notification_error)
     return {"sent": True}
@@ -1354,6 +1369,11 @@ def smb_disconnect() -> dict:
 @app.get("/")
 def index() -> FileResponse:
     return FileResponse(str(APP_DIR / "static" / "index.html"))
+
+
+@app.get("/downloads")
+def downloads_page() -> FileResponse:
+    return FileResponse(str(APP_DIR / "static" / "downloads.html"))
 
 
 app.mount("/static", StaticFiles(directory=str(APP_DIR / "static")), name="static")
