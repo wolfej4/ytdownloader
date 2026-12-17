@@ -13,6 +13,28 @@ ACTIVE = ("queued", "running", "uploading", "retry_wait", "paused")
 FINISHED = ("done", "error", "cancelled")
 
 
+_RUNNING = "status='running'"
+_PROGRESS = "(CASE WHEN status='done' THEN 100 ELSE COALESCE(json_extract(data, '$.percent'), 0) END)"
+_ETA = f"(CASE WHEN {_RUNNING} THEN json_extract(data, '$.eta_seconds') END)"
+_SPEED = f"(CASE WHEN {_RUNNING} THEN json_extract(data, '$.speed_bps') END)"
+_SIZE = "COALESCE(NULLIF(json_extract(data, '$.total_bytes'), 0), json_extract(data, '$.upload_total_bytes'), delivered_bytes, 0)"
+_STATUS = ("(CASE status WHEN 'running' THEN 0 WHEN 'uploading' THEN 1 WHEN 'retry_wait' THEN 2 "
+           "WHEN 'queued' THEN 3 WHEN 'paused' THEN 4 WHEN 'error' THEN 5 WHEN 'cancelled' THEN 6 ELSE 7 END)")
+_TIE = "queued_at DESC, id DESC"
+# Whitelisted ORDER BY clauses for the transfer list; never interpolate user input.
+JOB_SORTS = {
+    "newest": _TIE,
+    "oldest": "queued_at, id",
+    "progress_desc": f"{_PROGRESS} DESC, {_TIE}",
+    "progress_asc": f"{_PROGRESS}, {_TIE}",
+    "eta": f"{_ETA} IS NULL, {_ETA}, {_TIE}",
+    "speed": f"{_SPEED} IS NULL, {_SPEED} DESC, {_TIE}",
+    "size": f"{_SIZE} DESC, {_TIE}",
+    "title": f"lower(COALESCE(NULLIF(json_extract(data, '$.title'), ''), json_extract(data, '$.url'))), {_TIE}",
+    "status": f"{_STATUS}, {_TIE}",
+}
+
+
 def archive_keys(entry):
     extractor, separator, video_id = entry.partition(" ")
     if not separator:
@@ -121,7 +143,7 @@ class JobStore:
                 statuses,
             )]
 
-    def job_page(self, q="", status="", offset=0, limit=None):
+    def job_page(self, q="", status="", offset=0, limit=None, sort="newest"):
         clauses, arguments = [], []
         if status:
             clauses.append("status=?")
@@ -130,17 +152,25 @@ class JobStore:
             clauses.append("instr(search_text, ?) > 0")
             arguments.append(q.casefold())
         where = " WHERE " + " AND ".join(clauses) if clauses else ""
+        order = JOB_SORTS.get(sort, JOB_SORTS["newest"])
         # Substring searches scan the compact search index, then fetch JSON
         # only for IDs that belong to the requested page.
         source = "jobs INDEXED BY job_search" if q else "jobs"
         with self.lock:
             total = self.db.execute("SELECT COUNT(*) FROM " + source + where, arguments).fetchone()[0]
-            selection = "SELECT id FROM " + source + where + " ORDER BY queued_at DESC, id DESC LIMIT ? OFFSET ?"
+            selection = "SELECT id FROM " + source + where + " ORDER BY " + order + " LIMIT ? OFFSET ?"
             rows = self.db.execute(
-                "SELECT data FROM jobs WHERE id IN (" + selection + ") ORDER BY queued_at DESC, id DESC",
+                "SELECT data FROM jobs WHERE id IN (" + selection + ") ORDER BY " + order,
                 (*arguments, limit if limit is not None else -1, offset),
             )
             return [json.loads(row[0]) for row in rows], total
+
+    def transfer_rate(self):
+        """Combined download speed of running jobs, in bytes per second."""
+        with self.lock:
+            return self.db.execute(
+                "SELECT COALESCE(SUM(json_extract(data, '$.speed_bps')), 0) FROM jobs WHERE status='running'"
+            ).fetchone()[0]
 
     def summary(self):
         with self.lock:

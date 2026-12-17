@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>RT Grabber — Downloads</title>
+<link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+<div class="wrap wide">
+  <header>
+    <h1 class="mark">RT&nbsp;Grabber<span class="dot">.</span></h1>
+    <nav class="nav"><a href="/">Grabber</a><a href="/downloads" aria-current="page">Downloads</a></nav>
+  </header>
+  <p class="sub">Every transfer, live. Sort by progress, time left, or speed to see what is about to finish and what is stuck.</p>
+
+  <div id="queueSummary" class="summary" role="status"></div>
+  <div id="pauseReason" class="notice" role="alert"></div>
+
+  <div class="controls filters">
+    <button id="pauseQueue">Pause queue</button>
+    <input type="text" id="jobSearch" aria-label="Search transfers" placeholder="Search titles, shows, URLs, or errors" />
+    <select id="jobStatus" aria-label="Transfer status">
+      <option value="">All statuses</option><option>queued</option><option>running</option><option>uploading</option>
+      <option>retry_wait</option><option>paused</option><option>done</option><option>error</option><option>cancelled</option>
+    </select>
+    <select id="jobSort" aria-label="Sort transfers">
+      <option value="newest">Newest first</option>
+      <option value="oldest">Oldest first</option>
+      <option value="progress_desc">Most complete</option>
+      <option value="progress_asc">Least complete</option>
+      <option value="eta">Time left (soonest)</option>
+      <option value="speed">Fastest</option>
+      <option value="size">Largest</option>
+      <option value="status">Status (active first)</option>
+      <option value="title">Title (A–Z)</option>
+    </select>
+  </div>
+  <div class="controls">
+    <span class="section-btns">
+      <button class="clear-btn" id="retryFailed">Retry failed</button>
+      <button class="clear-btn" id="clearDone">Clear successful</button>
+      <button class="clear-btn" id="clear">Clear all</button>
+    </span>
+    <span id="jobPage" class="browse-meta" style="margin-left:auto"></span>
+  </div>
+
+  <details class="panel"><summary>Batch progress</summary><div id="batches"></div></details>
+  <div id="jobs"><div class="empty">No transfers yet.</div></div>
+  <div class="controls"><button id="previousJobs">Previous</button><button id="nextJobs">Next</button></div>
+</div>
+
+<div class="toast" id="toast"></div>
+<button class="to-top" id="toTop" title="Back to top" aria-label="Back to top">&uarr;</button>
+
+<script src="/static/common.js" defer></script>
+<script src="/static/downloads.js" defer></script>
+</body>
+</html>

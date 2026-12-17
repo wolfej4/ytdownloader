@@ -564,6 +564,76 @@ class ArchiveWorkflowTests(unittest.TestCase):
         self.assertEqual(library["total_videos"], 1)
         self.assertNotIn("recent", library["shows"][0]["episodes"][0])
 
+    def test_discord_webhook_receives_embeds_alongside_ntfy(self):
+        webhook = "https://discord.com/api/webhooks/123/secret-token"
+        self.config.update(ntfy_url="https://ntfy.example.com/test", discord_webhook_url=webhook)
+        with patch("downloads.requests.post", return_value=Mock(status_code=204)) as post:
+            self.assertTrue(self.manager.notify("Download failed", "Episode @everyone\nboom", "failure"))
+        self.assertEqual(post.call_count, 2)
+        discord = next(call for call in post.call_args_list if call.args[0] == webhook)
+        embed = discord.kwargs["json"]["embeds"][0]
+        self.assertIn("Download failed", embed["title"])
+        self.assertEqual(embed["description"], "Episode @everyone\nboom")
+        self.assertEqual(embed["color"], 0xD72B32)
+        self.assertEqual(discord.kwargs["json"]["allowed_mentions"], {"parse": []})
+
+        import requests
+        def flaky(url, **kwargs):
+            if url == webhook:
+                raise requests.ConnectionError("discord down")
+            return Mock(status_code=200)
+        with patch("downloads.requests.post", side_effect=flaky) as post:
+            self.assertFalse(self.manager.notify("Batch finished", "Message"))
+        self.assertEqual(post.call_count, 2)
+        self.assertIn("Discord: discord down", self.manager.last_notification_error)
+        self.assertNotIn("ntfy", self.manager.last_notification_error)
+
+        self.config.update(ntfy_url="")
+        limited = Mock(status_code=429)
+        limited.json.return_value = {"retry_after": 0}
+        with patch("downloads.requests.post", side_effect=[limited, Mock(status_code=204)]) as post:
+            self.assertTrue(self.manager.notify("Batch finished", "Message"))
+        self.assertEqual(post.call_count, 2)
+
+    def test_discord_webhook_setting_is_validated_hidden_and_clearable(self):
+        webhook = "https://discord.com/api/webhooks/123/secret-token"
+        for bad in ("http://discord.com/api/webhooks/1/x", "https://example.com/api/webhooks/1/x",
+                    "https://discord.com/channels/1/2"):
+            self.assertEqual(self.client.post("/api/config", json={"discord_webhook_url": bad}).status_code, 400)
+        result = self.client.post("/api/config", json={"discord_webhook_url": " " + webhook + " "})
+        self.assertEqual(result.status_code, 200)
+        self.assertTrue(result.json()["discord_webhook_set"])
+        self.assertNotIn("secret-token", result.text)
+        self.assertNotIn("secret-token", self.client.get("/api/config").text)
+        self.assertEqual(self.config["discord_webhook_url"], webhook)
+        with patch("downloads.requests.post", return_value=Mock(status_code=204)) as post:
+            self.assertEqual(self.client.post("/api/notifications/test").status_code, 200)
+        self.assertEqual(post.call_args.args[0], webhook)
+        self.assertFalse(self.client.post("/api/config", json={"discord_webhook_url": ""}).json()["discord_webhook_set"])
+        self.assertEqual(self.client.post("/api/notifications/test").status_code, 400)
+
+    def test_transfer_list_sorts_by_progress_time_left_and_speed(self):
+        ids = {name: self.enqueue(url=f"https://archive.org/details/roosterteeth-{name}", title=name)
+               for name in ("slow", "fast", "queued", "done")}
+        self.store.update(ids["slow"], status="running", percent=20, eta_seconds=900, speed_bps=1000, total_bytes=5000)
+        self.store.update(ids["fast"], status="running", percent=70, eta_seconds=30, speed_bps=9000, total_bytes=900)
+        self.store.update(ids["queued"], eta_seconds=1, speed_bps=99999)
+        self.store.update(ids["done"], status="done", percent=0)
+        order = lambda sort: [job["title"] for job in self.client.get(f"/api/jobs?sort={sort}").json()["jobs"]]
+        self.assertEqual(order("progress_desc"), ["done", "fast", "slow", "queued"])
+        self.assertEqual(order("progress_asc")[0], "queued")
+        self.assertEqual(order("eta")[:2], ["fast", "slow"])
+        self.assertEqual(order("speed")[:2], ["fast", "slow"])
+        self.assertEqual(order("size")[:2], ["slow", "fast"])
+        self.assertEqual(order("title"), ["done", "fast", "queued", "slow"])
+        self.assertEqual(order("status")[:2], ["fast", "slow"])
+        self.assertEqual(order("oldest"), ["slow", "fast", "queued", "done"])
+        self.assertEqual(self.client.get("/api/jobs").json()["transfer_rate"], 10000)
+        page, total = self.store.job_page(q="fast", sort="eta", limit=1)
+        self.assertEqual((page[0]["title"], total), ("fast", 1))
+        self.assertEqual(self.client.get("/api/jobs?sort=id;DROP TABLE jobs").status_code, 400)
+        self.assertEqual(self.client.get("/downloads").status_code, 200)
+
 
 if __name__ == "__main__":
     unittest.main()
