@@ -290,6 +290,15 @@ class JobStore:
                 "AND j.status NOT IN ('done','cancelled')", (destination,))}
             return done, pending
 
+    def finished_since(self, destination, since):
+        """Completed jobs for a destination that finished after a timestamp."""
+        with self.lock:
+            return [json.loads(row[0]) for row in self.db.execute(
+                "SELECT data FROM jobs WHERE status='done' AND json_extract(data, '$.destination')=? "
+                "AND COALESCE(json_extract(data, '$.finished'), 0)>? ORDER BY queued_at",
+                (destination, since or 0),
+            )]
+
     def record_existing(self, destination, keys):
         with self.transaction():
             self.db.executemany("INSERT OR IGNORE INTO completed VALUES (?,?,?)",
