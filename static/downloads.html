@@ -22,8 +22,8 @@
     <button id="resumeAll">Resume all</button>
     <input type="text" id="jobSearch" aria-label="Search transfers" placeholder="Search titles, shows, URLs, or errors" />
     <select id="jobStatus" aria-label="Transfer status">
-      <option value="">All statuses</option><option>queued</option><option>running</option><option>uploading</option>
-      <option>retry_wait</option><option>paused</option><option>done</option><option>error</option><option>cancelled</option>
+      <option value="">All statuses</option><option>queued</option><option value="running">downloading</option><option>uploading</option>
+      <option value="retry_wait">retry wait</option><option>paused</option><option>done</option><option>error</option><option>cancelled</option>
     </select>
     <select id="jobSort" aria-label="Sort transfers">
       <option value="queue">Queue order (#1 first)</option>
