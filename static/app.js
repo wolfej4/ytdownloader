@@ -35,8 +35,10 @@ action("checkStorage", async () => {
   $("storageStatus").textContent = result.error || result.locations.map(location => `${location.path} — ${bytes(location.free_bytes)} free, writable`).join("\n");
 });
 action("saveWorkers", async () => {
-  await api("/api/workers", {max_workers: Number($("workerCount").value)});
-  toast("Worker count saved.");
+  const requested = Number($("workerCount").value);
+  const {max_workers: saved} = await api("/api/workers", {max_workers: requested});
+  $("workerCount").value = saved;
+  toast(saved === requested ? `Workers set to ${saved}.` : `Workers set to ${saved} (allowed range is 1–50).`);
 });
 action("smbConnect", async () => {
   await api("/api/smb/connect", {host: $("smbHost").value, share: $("smbShare").value, username: $("smbUser").value, password: $("smbPass").value, subdir: $("smbSubdir").value});
