@@ -155,18 +155,29 @@ class DownloadManager:
         finally:
             self.terminate_processes()
 
-    def resume(self):
+    def resume(self, include_held=False):
+        """Resume the queue. include_held also resumes downloads paused one at a time.
+
+        Returns how many paused downloads went back in line.
+        """
+        queue_paused = self.runtime_paused or self.store.setting("paused", False)
         with self.process_lock:
-            if self.in_flight:
+            if queue_paused and self.in_flight:
                 raise OSError("Workers are still stopping. Resume again shortly.")
+            stopping = set(self.in_flight)
         self.check_storage()
+        resumed = 0
         for job in self.store.jobs_by_status(("paused",)):
-            self.store.update(job["id"], status="queued", next_attempt_at=0, error="")
+            # Without include_held, downloads paused one at a time stay paused.
+            if (include_held or not job.get("held")) and job["id"] not in stopping:
+                self.store.update(job["id"], status="queued", held=False, next_attempt_at=0, error="")
+                resumed += 1
         self.store.set_setting("paused", False)
         self.store.set_setting("pause_reason", "")
         self.storage_error = ""
         self.runtime_paused = False
         self.wake.set()
+        return resumed
 
     def check_storage(self, job=None, paths=None):
         status_file = self.config.get("pool_status_file", "")
@@ -198,6 +209,8 @@ class DownloadManager:
         job = self.store.get(job_id)
         if not job or job["status"] == "cancelled":
             raise Interrupted("Cancelled")
+        if job["status"] == "paused":
+            raise Interrupted("Paused")
         if self.stop_event.is_set() or self.runtime_paused or self.store.setting("paused", False):
             raise Interrupted("Paused")
 
