@@ -25,7 +25,8 @@ _STATUS = ("(CASE status WHEN 'running' THEN 0 WHEN 'uploading' THEN 1 WHEN 'ret
            "WHEN 'queued' THEN 3 WHEN 'paused' THEN 4 WHEN 'error' THEN 5 WHEN 'cancelled' THEN 6 ELSE 7 END)")
 _TIE = "queued_at DESC, id DESC"
 _IS_WAITING = "status IN ('queued','retry_wait','paused')"
-_QUEUE = (f"(CASE WHEN status IN ('running','uploading') THEN 0 WHEN {_IS_WAITING} THEN 1 ELSE 2 END), "
+# The waiting line from #1, then what is downloading now, then finished jobs.
+_QUEUE = (f"(CASE WHEN {_IS_WAITING} THEN 0 WHEN status IN ('running','uploading') THEN 1 ELSE 2 END), "
           f"(CASE WHEN {_IS_WAITING} THEN priority END), (CASE WHEN {_IS_WAITING} THEN queued_at END), {_TIE}")
 # Whitelisted ORDER BY clauses for the transfer list; never interpolate user input.
 JOB_SORTS = {

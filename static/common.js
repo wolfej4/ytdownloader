@@ -35,9 +35,10 @@ function action(id, handler, after) {
 $("toTop").onclick = () => window.scrollTo({top: 0, behavior: "smooth"});
 window.addEventListener("scroll", () => $("toTop").classList.toggle("show", window.scrollY > 400), {passive: true});
 const rate = value => value ? bytes(value) + "/s" : "";
+// Each count links to the Downloads page filtered to that status.
 function queueSummary(result) {
   return Object.entries(result.counts).filter(([, count]) => count)
-    .map(([state, count]) => `<span>${count.toLocaleString()} ${state.replace("_", " ")}</span>`).join("")
+    .map(([state, count]) => `<a class="summary-link" href="/downloads?status=${encodeURIComponent(state)}" data-status="${escapeHtml(state)}" title="Show only ${escapeHtml(state.replace("_", " "))} downloads">${count.toLocaleString()} ${escapeHtml(state.replace("_", " "))}</a>`).join("")
     + (result.transfer_rate ? `<span>↓ ${rate(result.transfer_rate)}</span>` : "")
     + `<span>${bytes(result.completed_bytes)} delivered</span>`;
 }
