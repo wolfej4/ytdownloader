@@ -32,7 +32,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from downloads import DownloadManager, destination_id, smb_path, url_keys
-from state import ACTIVE, FINISHED, JOB_SORTS, JobStore
+from state import ACTIVE, FINISHED, JOB_SORTS, WAITING, JobStore
 
 # --------------------------------------------------------------------------
 # Config
@@ -885,7 +885,9 @@ def list_jobs(q: str = "", status: str = "", offset: int = Query(0, ge=0),
         raise HTTPException(400, "Unknown sort order")
     page, total = store.job_page(q, status, offset, limit, sort)
     counts, completed_bytes = store.summary()
-    return {"jobs": [public_job(job, include_logs) for job in page], "total": total, "counts": counts,
+    positions = store.queue_positions([job["id"] for job in page if job["status"] in WAITING])
+    jobs = [{**public_job(job, include_logs), "queue_position": positions.get(job["id"])} for job in page]
+    return {"jobs": jobs, "total": total, "counts": counts,
             "completed_bytes": completed_bytes, "transfer_rate": store.transfer_rate(),
             "paused": manager.runtime_paused or store.setting("paused", False),
             "pause_reason": manager.storage_error or store.setting("pause_reason", ""),
@@ -992,6 +994,23 @@ def _retry_job(job_id):
         if not store.transition(job_id, ("error", "cancelled"), "queued", attempts=0, next_attempt_at=0, error="", queued_at=time.time()):
             raise HTTPException(409, "Job state changed. Refresh and try again")
     manager.wake.set()
+
+
+class MoveRequest(BaseModel):
+    position: int = Field(ge=1)
+
+
+@app.post("/api/jobs/{job_id}/move")
+def move_job(job_id: str, req: MoveRequest) -> dict:
+    """Change where a waiting download sits in the queue; 1 is next."""
+    try:
+        position = store.move(job_id, req.position)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    if position is None:
+        raise HTTPException(404, "Job not found")
+    manager.wake.set()
+    return {"position": position}
 
 
 @app.post("/api/jobs/{job_id}/retry")

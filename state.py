@@ -11,6 +11,9 @@ from pathlib import Path
 
 ACTIVE = ("queued", "running", "uploading", "retry_wait", "paused")
 FINISHED = ("done", "error", "cancelled")
+# Jobs that hold a place in the queue, and the order the workers take them in.
+WAITING = ("queued", "retry_wait", "paused")
+QUEUE_ORDER = "priority, queued_at, id"
 
 
 _RUNNING = "status='running'"
@@ -21,8 +24,12 @@ _SIZE = "COALESCE(NULLIF(json_extract(data, '$.total_bytes'), 0), json_extract(d
 _STATUS = ("(CASE status WHEN 'running' THEN 0 WHEN 'uploading' THEN 1 WHEN 'retry_wait' THEN 2 "
            "WHEN 'queued' THEN 3 WHEN 'paused' THEN 4 WHEN 'error' THEN 5 WHEN 'cancelled' THEN 6 ELSE 7 END)")
 _TIE = "queued_at DESC, id DESC"
+_IS_WAITING = "status IN ('queued','retry_wait','paused')"
+_QUEUE = (f"(CASE WHEN status IN ('running','uploading') THEN 0 WHEN {_IS_WAITING} THEN 1 ELSE 2 END), "
+          f"(CASE WHEN {_IS_WAITING} THEN priority END), (CASE WHEN {_IS_WAITING} THEN queued_at END), {_TIE}")
 # Whitelisted ORDER BY clauses for the transfer list; never interpolate user input.
 JOB_SORTS = {
+    "queue": _QUEUE,
     "newest": _TIE,
     "oldest": "queued_at, id",
     "progress_desc": f"{_PROGRESS} DESC, {_TIE}",
@@ -89,11 +96,15 @@ class JobStore:
                 ("batch_id", "TEXT NOT NULL DEFAULT ''"),
                 ("search_text", "TEXT NOT NULL DEFAULT ''"),
                 ("delivered_bytes", "INTEGER NOT NULL DEFAULT 0"),
+                # Queue order. Starts as queued_at; "move" renumbers waiting jobs.
+                ("priority", "REAL"),
             ):
                 if name not in columns:
                     self.db.execute(f"ALTER TABLE jobs ADD COLUMN {name} {definition}")
             for row in self.db.execute("SELECT data FROM jobs WHERE batch_id=''").fetchall():
                 self._write(json.loads(row[0]))
+            self.db.execute("UPDATE jobs SET priority=queued_at WHERE priority IS NULL")
+            self.db.execute("CREATE INDEX IF NOT EXISTS queue_priority ON jobs(status, priority, queued_at, id)")
             self.db.execute("CREATE INDEX IF NOT EXISTS job_page_order ON jobs(queued_at DESC, id DESC)")
             self.db.execute("CREATE INDEX IF NOT EXISTS batch_summary ON jobs(batch_id, status, delivered_bytes, queued_at)")
             self.db.execute("CREATE INDEX IF NOT EXISTS job_search ON jobs(search_text, status, queued_at, id)")
@@ -113,13 +124,16 @@ class JobStore:
     def _write(self, job):
         search_text = " ".join(str(job.get(key) or "") for key in ("title", "show", "url", "error")).casefold()
         self.db.execute(
-            "INSERT INTO jobs (id,status,queued_at,next_attempt_at,data,batch_id,search_text,delivered_bytes) "
-            "VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET "
+            "INSERT INTO jobs (id,status,queued_at,next_attempt_at,data,batch_id,search_text,delivered_bytes,priority) "
+            "VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET "
+            # A new queued_at (a retry) sends the job to the back of the queue;
+            # any other update keeps its place.
+            "priority=CASE WHEN excluded.queued_at<>jobs.queued_at THEN excluded.queued_at ELSE jobs.priority END, "
             "status=excluded.status, queued_at=excluded.queued_at, "
             "next_attempt_at=excluded.next_attempt_at, data=excluded.data, "
             "batch_id=excluded.batch_id, search_text=excluded.search_text, delivered_bytes=excluded.delivered_bytes",
             (job["id"], job["status"], job["queued_at"], job.get("next_attempt_at", 0), json.dumps(job),
-             job["batch_id"], search_text, job.get("delivered_bytes", 0)),
+             job["batch_id"], search_text, job.get("delivered_bytes", 0), job["queued_at"]),
         )
 
     def get(self, job_id):
@@ -164,6 +178,38 @@ class JobStore:
                 (*arguments, limit if limit is not None else -1, offset),
             )
             return [json.loads(row[0]) for row in rows], total
+
+    def queue_positions(self, job_ids):
+        """1-based queue position for each of these jobs that is waiting."""
+        if not job_ids:
+            return {}
+        placeholders = ",".join("?" for _ in job_ids)
+        with self.lock:
+            return dict(self.db.execute(
+                "SELECT id, position FROM (SELECT id, ROW_NUMBER() OVER (ORDER BY " + QUEUE_ORDER + ") AS position "
+                "FROM jobs WHERE status IN ('queued','retry_wait','paused')) WHERE id IN (" + placeholders + ")",
+                job_ids,
+            ).fetchall())
+
+    def move(self, job_id, position):
+        """Put a waiting job at a 1-based queue position. Returns its new position."""
+        with self.transaction():
+            row = self.db.execute("SELECT status FROM jobs WHERE id=?", (job_id,)).fetchone()
+            if row is None:
+                return None
+            if row[0] not in WAITING:
+                raise ValueError("Only queued, paused, or retry-waiting downloads can be moved")
+            others = [row[0] for row in self.db.execute(
+                "SELECT id FROM jobs WHERE status IN ('queued','retry_wait','paused') AND id<>? ORDER BY " + QUEUE_ORDER,
+                (job_id,),
+            )]
+            position = max(1, min(int(position), len(others) + 1))
+            others.insert(position - 1, job_id)
+            # Renumber the queue 1..n. Jobs queued later keep their timestamp
+            # priority, so they still line up behind everything here.
+            self.db.executemany("UPDATE jobs SET priority=? WHERE id=?",
+                                [(index, queued) for index, queued in enumerate(others, 1)])
+            return position
 
     def transfer_rate(self):
         """Combined download speed of running jobs, in bytes per second."""
@@ -264,7 +310,7 @@ class JobStore:
                 return None
             row = self.db.execute(
                 "SELECT data FROM jobs WHERE status IN ('queued','retry_wait') AND next_attempt_at<=? "
-                "ORDER BY queued_at, id LIMIT 1", (time.time(),),
+                "ORDER BY " + QUEUE_ORDER + " LIMIT 1", (time.time(),),
             ).fetchone()
             if row is None:
                 return None

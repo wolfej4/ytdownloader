@@ -402,6 +402,7 @@ class ArchiveWorkflowTests(unittest.TestCase):
             self.assertEqual(migrated.batches()[0]["done"], 1)
             self.assertEqual(migrated.history("local:old")[0], {"ia:old"})
             self.assertTrue(migrated.setting("paused"))
+            self.assertEqual(migrated.db.execute("SELECT priority FROM jobs WHERE id='legacy'").fetchone()[0], 100)
         finally:
             migrated.close()
 
@@ -644,6 +645,49 @@ class ArchiveWorkflowTests(unittest.TestCase):
                 self.assertIn(f'"/static/{name}?v={digest}"', response.text)
             self.assertNotIn('.js"', response.text)
         self.assertEqual(self.client.get("/static/app.js?v=anything").status_code, 200)
+
+    def queue_titles(self):
+        return [job["title"] for job in self.client.get("/api/jobs?sort=queue").json()["jobs"]
+                if job["queue_position"]]
+
+    def test_queue_position_controls_which_job_downloads_next(self):
+        ids = {name: self.enqueue(url=f"https://archive.org/details/roosterteeth-{name}", title=name)
+               for name in ("a", "b", "c", "d")}
+        self.assertEqual(self.queue_titles(), ["a", "b", "c", "d"])
+        jobs = {job["title"]: job for job in self.client.get("/api/jobs").json()["jobs"]}
+        self.assertEqual([jobs[name]["queue_position"] for name in "abcd"], [1, 2, 3, 4])
+
+        self.assertEqual(self.client.post(f"/api/jobs/{ids['d']}/move", json={"position": 1}).json(), {"position": 1})
+        self.assertEqual(self.queue_titles(), ["d", "a", "b", "c"])
+        self.assertEqual(self.client.post(f"/api/jobs/{ids['d']}/move", json={"position": 3}).json(), {"position": 3})
+        self.assertEqual(self.queue_titles(), ["a", "b", "d", "c"])
+        self.assertEqual(self.client.post(f"/api/jobs/{ids['a']}/move", json={"position": 99}).json(), {"position": 4})
+        self.assertEqual(self.queue_titles(), ["b", "d", "c", "a"])
+        self.assertEqual(self.client.post(f"/api/jobs/{ids['a']}/move", json={"position": 0}).status_code, 422)
+
+        # Workers take the job at position 1 first.
+        claimed = self.store.claim(1)
+        self.assertEqual(claimed["title"], "b")
+        running = self.client.get("/api/jobs?sort=queue").json()["jobs"]
+        self.assertEqual((running[0]["title"], running[0]["queue_position"]), ("b", None))
+        self.assertEqual(self.queue_titles(), ["d", "c", "a"])
+        self.assertEqual(self.client.post(f"/api/jobs/{ids['b']}/move", json={"position": 1}).status_code, 400)
+        self.assertEqual(self.client.post("/api/jobs/unknown/move", json={"position": 1}).status_code, 404)
+
+        # New downloads join the back; a moved job keeps its place through updates.
+        self.enqueue(url="https://archive.org/details/roosterteeth-e", title="e")
+        self.store.update(ids["a"], percent=5, error="Recovered after restart")
+        self.assertEqual(self.queue_titles(), ["d", "c", "a", "e"])
+        self.assertEqual(self.store.claim(2)["title"], "d")
+
+    def test_retried_job_goes_to_the_back_of_the_queue(self):
+        first = self.enqueue(url="https://archive.org/details/roosterteeth-1", title="first")
+        self.enqueue(url="https://archive.org/details/roosterteeth-2", title="second")
+        self.store.update(first, status="error", error="boom")
+        self.assertEqual(self.client.post(f"/api/jobs/{first}/retry").status_code, 200)
+        self.assertEqual(self.queue_titles(), ["second", "first"])
+        self.client.post(f"/api/jobs/{first}/move", json={"position": 1})
+        self.assertEqual(self.store.claim(1)["title"], "first")
 
 
 if __name__ == "__main__":
