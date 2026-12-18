@@ -787,6 +787,33 @@ class ArchiveWorkflowTests(unittest.TestCase):
         self.assertEqual(self.client.post("/api/queue/resume").json()["resumed"], 0)
         self.assertEqual(self.store.get(ids["c"])["status"], "paused")
 
+    def test_worker_limit_is_50_and_idle_slots_do_not_claim(self):
+        self.assertEqual(self.client.post("/api/workers", json={"max_workers": 50}).json(), {"max_workers": 50})
+        self.assertEqual(self.client.post("/api/workers", json={"max_workers": 80}).json(), {"max_workers": 50})
+        self.assertEqual(self.client.post("/api/workers", json={"max_workers": 0}).json(), {"max_workers": 1})
+        import downloads
+        self.assertEqual(downloads.MAX_WORKERS, 50)
+
+        # A slot at or above the configured count never claims work.
+        self.config["max_workers"] = 2
+        self.enqueue()
+        self.manager.stop_event.clear()
+        with patch.object(self.store, "claim", wraps=self.store.claim) as claim:
+            def stop_soon(*args, **kwargs):
+                self.manager.stop_event.set()
+                return True
+            with patch.object(self.manager.wake, "wait", side_effect=stop_soon):
+                self.manager.worker(slot=2)
+            claim.assert_not_called()
+            with patch.object(self.manager, "run_job") as run_job, \
+                 patch.object(self.manager.wake, "wait", side_effect=stop_soon):
+                self.manager.stop_event.clear()
+                self.manager.worker(slot=1)
+                self.manager.stop_event.clear()
+                self.manager.worker(slot=1)
+            self.assertTrue(claim.called)
+            run_job.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

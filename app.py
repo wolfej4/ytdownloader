@@ -31,7 +31,7 @@ from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from downloads import DownloadManager, destination_id, smb_path, url_keys
+from downloads import MAX_WORKERS, DownloadManager, destination_id, smb_path, url_keys
 from state import ACTIVE, FINISHED, JOB_SORTS, WAITING, JobStore
 
 # --------------------------------------------------------------------------
@@ -851,7 +851,7 @@ def set_config(req: ConfigRequest) -> dict:
 
 @app.post("/api/workers")
 def set_workers(req: WorkersRequest) -> dict:
-    number = max(1, min(20, req.max_workers))
+    number = max(1, min(MAX_WORKERS, req.max_workers))
     with _config_lock:
         save_config({**config, "max_workers": number})
         config["max_workers"] = number

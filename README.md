@@ -46,7 +46,7 @@ Open `http://127.0.0.1:8765`. On Windows, `winget install Gyan.FFmpeg` is one wa
 ## Downloading an archive
 
 1. Save your local download folder or connect an SMB destination. The SMB host, share, credentials, and optional subdirectory are saved in `/config/config.json`.
-2. Set the staging folder, free-space reserve, worker count, retries, and optional bandwidth limit. Defaults are three workers, a 5 GiB reserve per checked filesystem, three automatic job retries, and an initial retry delay of ten seconds.
+2. Set the staging folder, free-space reserve, worker count, retries, and optional bandwidth limit. Workers accept 1 to 50 (each one is a separate connection to the source). Defaults are three workers, a 5 GiB reserve per checked filesystem, three automatic job retries, and an initial retry delay of ten seconds.
 3. Paste one URL per line, or use Browse RT Archive to open a show. A show loads in pages of 500 catalog records. Use **Load next page** or **Load all remaining** to browse beyond 5,000 records.
 4. Filter the loaded records by title, season, year, available source, or download status. Title search against the remote catalog is a case-sensitive prefix search with common capitalization variants. Local title filtering matches anywhere in loaded titles.
 5. Choose Website or YouTube globally, with per-episode overrides. The other available source is selected when the preferred source is absent. **Select all** selects matching loaded episodes across display pages. **Select missing** selects matching loaded episodes with neither completed history nor an existing job. Use **Queue selected** to submit them.

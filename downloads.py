@@ -21,6 +21,8 @@ import smbclient
 log = logging.getLogger("rt-grabber.downloads")
 VIDEO_EXTS = {".mkv", ".mp4", ".webm", ".mov", ".avi"}
 PROGRESS = "@@PROG@@"
+# Highest worker count the settings accept; one thread is started per slot.
+MAX_WORKERS = 50
 DISCORD_COLORS = {"information": 0x5B8DEF, "warning": 0xD9A441, "failure": 0xD72B32}
 DISCORD_ICONS = {"warning": "\u26a0\ufe0f ", "failure": "\u274c "}
 FILE = "@@FILE@@"
@@ -120,8 +122,8 @@ class DownloadManager:
 
     def start(self):
         self.store.recover()
-        for i in range(20):
-            self.threads.append(threading.Thread(target=self.worker, name=f"download-{i}", daemon=True))
+        for i in range(MAX_WORKERS):
+            self.threads.append(threading.Thread(target=self.worker, args=(i,), name=f"download-{i}", daemon=True))
         self.threads.append(threading.Thread(target=self.monitor, name="storage-monitor", daemon=True))
         for thread in self.threads:
             thread.start()
@@ -214,12 +216,14 @@ class DownloadManager:
         if self.stop_event.is_set() or self.runtime_paused or self.store.setting("paused", False):
             raise Interrupted("Paused")
 
-    def worker(self):
+    def worker(self, slot=0):
         while not self.stop_event.is_set():
             job = None
             try:
                 with self.process_lock:
-                    if not self.runtime_paused:
+                    # Slots above the configured worker count stay idle instead
+                    # of polling the database every second.
+                    if not self.runtime_paused and slot < self.config["max_workers"]:
                         job = self.store.claim(self.config["max_workers"])
                         if job:
                             self.in_flight.add(job["id"])
