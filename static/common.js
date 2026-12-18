@@ -35,10 +35,13 @@ function action(id, handler, after) {
 $("toTop").onclick = () => window.scrollTo({top: 0, behavior: "smooth"});
 window.addEventListener("scroll", () => $("toTop").classList.toggle("show", window.scrollY > 400), {passive: true});
 const rate = value => value ? bytes(value) + "/s" : "";
+// Display names for job statuses; the API keeps the original values.
+const statusNames = {running: "downloading", retry_wait: "retry wait"};
+const statusName = state => statusNames[state] || state;
 // Each count links to the Downloads page filtered to that status.
 function queueSummary(result) {
   return Object.entries(result.counts).filter(([, count]) => count)
-    .map(([state, count]) => `<a class="summary-link" href="/downloads?status=${encodeURIComponent(state)}" data-status="${escapeHtml(state)}" title="Show only ${escapeHtml(state.replace("_", " "))} downloads">${count.toLocaleString()} ${escapeHtml(state.replace("_", " "))}</a>`).join("")
+    .map(([state, count]) => `<a class="summary-link" href="/downloads?status=${encodeURIComponent(state)}" data-status="${escapeHtml(state)}" title="Show only ${escapeHtml(statusName(state))} downloads">${count.toLocaleString()} ${escapeHtml(statusName(state))}</a>`).join("")
     + (result.transfer_rate ? `<span>↓ ${rate(result.transfer_rate)}</span>` : "")
     + `<span>${bytes(result.completed_bytes)} delivered</span>`;
 }

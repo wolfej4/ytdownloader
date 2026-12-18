@@ -31,7 +31,7 @@ function row(job) {
         ${active ? button("cancel", "Cancel") : ""}
         ${retry ? button("retry", job.download_complete ? "Retry upload" : "Retry") : ""}
         ${!active ? button("remove", "Remove", "Remove this job and its staged files. Completed history is retained.") : ""}
-        <span class="job-state ${job.status}">${escapeHtml(job.status === "paused" && job.held ? "paused by you" : job.status.replace("_", " "))}</span>
+        <span class="job-state ${job.status}">${escapeHtml(job.status === "paused" && job.held ? "paused by you" : statusName(job.status))}</span>
       </div>
     </div>
     <div class="bar"><span style="width:${Math.max(0, Math.min(100, job.percent || 0))}%"></span></div>
