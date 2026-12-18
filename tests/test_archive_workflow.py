@@ -689,6 +689,29 @@ class ArchiveWorkflowTests(unittest.TestCase):
         self.client.post(f"/api/jobs/{first}/move", json={"position": 1})
         self.assertEqual(self.store.claim(1)["title"], "first")
 
+    def test_pause_resume_and_restart_keep_queue_order(self):
+        ids = {name: self.enqueue(url=f"https://archive.org/details/roosterteeth-{name}", title=name)
+               for name in ("a", "b", "c", "d", "e")}
+        self.assertEqual([self.store.claim(2)["title"] for _ in range(2)], ["a", "b"])
+        self.client.post(f"/api/jobs/{ids['e']}/move", json={"position": 1})
+        self.assertEqual(self.queue_titles(), ["e", "c", "d"])
+
+        # Pausing interrupts the running downloads; they stay ahead of the order you set.
+        for name in ("b", "a"):
+            self.store.transition(ids[name], ("running", "uploading"), "paused", error="Paused")
+        self.assertEqual(self.queue_titles()[2:], ["e", "c", "d"])
+        self.assertEqual(set(self.queue_titles()[:2]), {"a", "b"})
+        self.manager.resume()
+        resumed = {self.store.claim(2)["title"] for _ in range(2)}
+        self.assertEqual(resumed, {"a", "b"})
+        self.assertEqual(self.queue_titles(), ["e", "c", "d"])
+
+        # After a restart, interrupted downloads resume first and keep their
+        # relative order ("a" was paused last above, so it is ahead of "b").
+        self.store.recover()
+        self.assertEqual(self.queue_titles(), ["a", "b", "e", "c", "d"])
+        self.assertEqual(self.store.claim(1)["title"], "a")
+
 
 if __name__ == "__main__":
     unittest.main()

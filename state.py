@@ -257,8 +257,13 @@ class JobStore:
             job = self.get(job_id)
             if job is None or job["status"] not in allowed:
                 return False
+            interrupted = job["status"] in ("running", "uploading") and status in WAITING
             job.update(status=status, **fields)
             self._write(job)
+            if interrupted and "queued_at" not in fields:
+                # A started download that is paused or waits to retry keeps its
+                # turn: it goes ahead of downloads that have not started yet.
+                self._to_front(job_id)
             return True
 
     def setting(self, key, default=None):
@@ -321,10 +326,19 @@ class JobStore:
 
     def recover(self):
         with self.transaction():
-            for row in self.db.execute("SELECT data FROM jobs WHERE status IN ('running','uploading')").fetchall():
+            # Back to front in reverse, so interrupted jobs keep their relative order.
+            for row in self.db.execute("SELECT data FROM jobs WHERE status IN ('running','uploading') "
+                                       "ORDER BY priority DESC, queued_at DESC, id DESC").fetchall():
                 job = json.loads(row[0])
                 job.update(status="queued", next_attempt_at=0, error="Recovered after restart")
                 self._write(job)
+                self._to_front(job["id"])
+
+    def _to_front(self, job_id):
+        """Put a job ahead of every other waiting job (call inside a transaction)."""
+        self.db.execute(
+            "UPDATE jobs SET priority=(SELECT COALESCE(MIN(priority), 1) - 1 FROM jobs "
+            "WHERE status IN ('queued','retry_wait','paused') AND id<>?) WHERE id=?", (job_id, job_id))
 
     def finish(self, job_id, archive_entries, **fields):
         with self.transaction():
