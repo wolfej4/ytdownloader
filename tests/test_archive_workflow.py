@@ -668,8 +668,10 @@ class ArchiveWorkflowTests(unittest.TestCase):
         # Workers take the job at position 1 first.
         claimed = self.store.claim(1)
         self.assertEqual(claimed["title"], "b")
-        running = self.client.get("/api/jobs?sort=queue").json()["jobs"]
-        self.assertEqual((running[0]["title"], running[0]["queue_position"]), ("b", None))
+        listed = self.client.get("/api/jobs?sort=queue").json()["jobs"]
+        # The waiting line comes first from #1; the running job follows it.
+        self.assertEqual([(job["title"], job["queue_position"]) for job in listed],
+                         [("d", 1), ("c", 2), ("a", 3), ("b", None)])
         self.assertEqual(self.queue_titles(), ["d", "c", "a"])
         self.assertEqual(self.client.post(f"/api/jobs/{ids['b']}/move", json={"position": 1}).status_code, 400)
         self.assertEqual(self.client.post("/api/jobs/unknown/move", json={"position": 1}).status_code, 404)

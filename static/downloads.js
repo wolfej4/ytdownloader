@@ -156,7 +156,24 @@ async function refresh() {
 queueButtons(() => refresh());
 let jobTimer;
 $("jobSearch").addEventListener("input", () => { clearTimeout(jobTimer); jobTimer = setTimeout(() => { jobOffset = 0; refresh(); }, 250); });
-$("jobStatus").onchange = () => { jobOffset = 0; refresh(); };
+$("jobStatus").onchange = () => { jobOffset = 0; showStatusInUrl(); refresh(); };
+// Clicking a count in the summary filters the list without leaving the page.
+$("queueSummary").addEventListener("click", event => {
+  const link = event.target.closest("[data-status]");
+  if (!link) return;
+  event.preventDefault();
+  $("jobStatus").value = $("jobStatus").value === link.dataset.status ? "" : link.dataset.status;
+  jobOffset = 0; showStatusInUrl(); refresh();
+});
+function showStatusInUrl() {
+  const url = new URL(location.href);
+  if ($("jobStatus").value) url.searchParams.set("status", $("jobStatus").value); else url.searchParams.delete("status");
+  history.replaceState(null, "", url);
+}
+{
+  const status = new URLSearchParams(location.search).get("status");
+  if (status && [...$("jobStatus").options].some(option => option.value === status)) $("jobStatus").value = status;
+}
 $("jobSort").onchange = () => { jobOffset = 0; localStorage.setItem("rtg.jobSort", $("jobSort").value); refresh(); };
 $("jobSort").value = localStorage.getItem("rtg.jobSort") || "queue";
 if (!$("jobSort").value) $("jobSort").value = "queue";
