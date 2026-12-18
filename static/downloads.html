@@ -12,7 +12,7 @@
     <h1 class="mark">RT&nbsp;Grabber<span class="dot">.</span></h1>
     <nav class="nav"><a href="/">Grabber</a><a href="/downloads" aria-current="page">Downloads</a></nav>
   </header>
-  <p class="sub">Every transfer, live. Sort by progress, time left, or speed to see what is about to finish and what is stuck.</p>
+  <p class="sub">Every transfer, live. Sort by progress, time left, or speed to see what is about to finish and what is stuck. Give a waiting download a lower queue number, or move it to the top, to get it sooner.</p>
 
   <div id="queueSummary" class="summary" role="status"></div>
   <div id="pauseReason" class="notice" role="alert"></div>
@@ -25,6 +25,7 @@
       <option>retry_wait</option><option>paused</option><option>done</option><option>error</option><option>cancelled</option>
     </select>
     <select id="jobSort" aria-label="Sort transfers">
+      <option value="queue">Queue order (next up first)</option>
       <option value="newest">Newest first</option>
       <option value="oldest">Oldest first</option>
       <option value="progress_desc">Most complete</option>

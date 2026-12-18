@@ -26,6 +26,7 @@ function row(job) {
         <div class="job-url">${escapeHtml(job.url)}</div>
       </div>
       <div class="job-right">
+        ${job.queue_position ? queueControls(job) : ""}
         ${active ? button("cancel", "Cancel") : ""}
         ${retry ? button("retry", job.download_complete ? "Retry upload" : "Retry") : ""}
         ${!active ? button("remove", "Remove", "Remove this job and its staged files. Completed history is retained.") : ""}
@@ -38,6 +39,35 @@ function row(job) {
     ${hasLog ? `<details data-log="${job.id}"><summary>Log</summary><pre>${escapeHtml(job.log?.join("\n") || "Open to load log output.")}</pre></details>` : ""}
   </div>`;
 }
+// Queue position box and "Move to top" for waiting downloads. Lower numbers go first.
+function queueControls(job) {
+  return `<label class="queue-pos" title="Queue position: 1 downloads next. Type a number and press Enter.">#<input type="number" min="1" value="${job.queue_position}" data-move="${job.id}" aria-label="Queue position for ${escapeHtml(job.title || job.url)}"></label>
+    <button class="job-btn" data-action="top" data-job-id="${job.id}" ${job.queue_position === 1 ? "hidden" : ""}>Move to top</button>`;
+}
+function updateQueueControls(card, job) {
+  const input = card.querySelector("input[data-move]");
+  if (!input || !job.queue_position) return;
+  if (document.activeElement !== input && input.value !== String(job.queue_position)) input.value = job.queue_position;
+  card.querySelector('[data-action="top"]').hidden = job.queue_position === 1;
+}
+async function moveJob(jobId, position) {
+  const result = await api(`/api/jobs/${encodeURIComponent(jobId)}/move`, {position});
+  toast(result.position === 1 ? "Moved to the top of the queue." : `Moved to position ${result.position.toLocaleString()}.`);
+  await refresh();
+}
+$("jobs").addEventListener("change", async event => {
+  const input = event.target.closest("input[data-move]");
+  if (!input) return;
+  const position = Math.floor(Number(input.value));
+  if (!Number.isFinite(position) || position < 1) { toast("Enter a queue position of 1 or more."); return; }
+  input.disabled = true;
+  try { await moveJob(input.dataset.move, position); }
+  catch (error) { toast(error.message); }
+  finally { input.disabled = false; input.blur(); }
+});
+$("jobs").addEventListener("keydown", event => {
+  if (event.key === "Enter" && event.target.matches("input[data-move]")) event.target.blur();
+});
 function renderJobs(jobs) {
   const container = $("jobs");
   if (!jobs.length) {
@@ -59,6 +89,7 @@ function renderJobs(jobs) {
       const stats = previous.querySelector(".stats");
       const text = transferStats(job);
       if (stats.textContent !== text) stats.textContent = text;
+      updateQueueControls(previous, job);
       return previous;
     }
     const template = document.createElement("template");
@@ -126,8 +157,8 @@ let jobTimer;
 $("jobSearch").addEventListener("input", () => { clearTimeout(jobTimer); jobTimer = setTimeout(() => { jobOffset = 0; refresh(); }, 250); });
 $("jobStatus").onchange = () => { jobOffset = 0; refresh(); };
 $("jobSort").onchange = () => { jobOffset = 0; localStorage.setItem("rtg.jobSort", $("jobSort").value); refresh(); };
-$("jobSort").value = localStorage.getItem("rtg.jobSort") || "newest";
-if (!$("jobSort").value) $("jobSort").value = "newest";
+$("jobSort").value = localStorage.getItem("rtg.jobSort") || "queue";
+if (!$("jobSort").value) $("jobSort").value = "queue";
 $("previousJobs").onclick = () => { jobOffset = Math.max(0, jobOffset - jobPageSize); refresh(); };
 $("nextJobs").onclick = () => { jobOffset += jobPageSize; refresh(); };
 $("jobs").addEventListener("click", async event => {
@@ -136,6 +167,7 @@ $("jobs").addEventListener("click", async event => {
   button.disabled = true;
   try {
     const {action: operation, jobId} = button.dataset;
+    if (operation === "top") { await moveJob(jobId, 1); return; }
     await api(operation === "remove" ? `/api/jobs/${jobId}` : `/api/jobs/${jobId}/${operation}`, {}, operation === "remove" ? "DELETE" : "POST");
     await refresh();
   } catch (error) { toast(error.message); }

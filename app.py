@@ -7,6 +7,7 @@ Run:  python app.py    then open  http://127.0.0.1:8765
 """
 
 import base64
+import hashlib
 import json
 import logging
 import os
@@ -26,12 +27,12 @@ import requests
 import smbclient
 
 from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from downloads import DownloadManager, destination_id, smb_path, url_keys
-from state import ACTIVE, FINISHED, JOB_SORTS, JobStore
+from state import ACTIVE, FINISHED, JOB_SORTS, WAITING, JobStore
 
 # --------------------------------------------------------------------------
 # Config
@@ -884,7 +885,9 @@ def list_jobs(q: str = "", status: str = "", offset: int = Query(0, ge=0),
         raise HTTPException(400, "Unknown sort order")
     page, total = store.job_page(q, status, offset, limit, sort)
     counts, completed_bytes = store.summary()
-    return {"jobs": [public_job(job, include_logs) for job in page], "total": total, "counts": counts,
+    positions = store.queue_positions([job["id"] for job in page if job["status"] in WAITING])
+    jobs = [{**public_job(job, include_logs), "queue_position": positions.get(job["id"])} for job in page]
+    return {"jobs": jobs, "total": total, "counts": counts,
             "completed_bytes": completed_bytes, "transfer_rate": store.transfer_rate(),
             "paused": manager.runtime_paused or store.setting("paused", False),
             "pause_reason": manager.storage_error or store.setting("pause_reason", ""),
@@ -991,6 +994,23 @@ def _retry_job(job_id):
         if not store.transition(job_id, ("error", "cancelled"), "queued", attempts=0, next_attempt_at=0, error="", queued_at=time.time()):
             raise HTTPException(409, "Job state changed. Refresh and try again")
     manager.wake.set()
+
+
+class MoveRequest(BaseModel):
+    position: int = Field(ge=1)
+
+
+@app.post("/api/jobs/{job_id}/move")
+def move_job(job_id: str, req: MoveRequest) -> dict:
+    """Change where a waiting download sits in the queue; 1 is next."""
+    try:
+        position = store.move(job_id, req.position)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    if position is None:
+        raise HTTPException(404, "Job not found")
+    manager.wake.set()
+    return {"position": position}
 
 
 @app.post("/api/jobs/{job_id}/retry")
@@ -1366,14 +1386,33 @@ def smb_disconnect() -> dict:
     return {"connected": False, "output_dir": config["output_dir"]}
 
 
+_ASSET_RE = re.compile(r'"(/static/[\w.-]+\.(?:js|css))"')
+
+
+def _page(name):
+    """Serve a page whose script and style links carry a content hash.
+
+    After an update, browsers fetch the new files instead of mixing a fresh
+    page with a cached older script.
+    """
+    html = (APP_DIR / "static" / name).read_text(encoding="utf-8")
+
+    def versioned(match):
+        asset = APP_DIR / match.group(1).lstrip("/")
+        digest = hashlib.sha256(asset.read_bytes()).hexdigest()[:12] if asset.is_file() else "missing"
+        return f'"{match.group(1)}?v={digest}"'
+
+    return HTMLResponse(_ASSET_RE.sub(versioned, html), headers={"Cache-Control": "no-cache"})
+
+
 @app.get("/")
-def index() -> FileResponse:
-    return FileResponse(str(APP_DIR / "static" / "index.html"))
+def index() -> HTMLResponse:
+    return _page("index.html")
 
 
 @app.get("/downloads")
-def downloads_page() -> FileResponse:
-    return FileResponse(str(APP_DIR / "static" / "downloads.html"))
+def downloads_page() -> HTMLResponse:
+    return _page("downloads.html")
 
 
 app.mount("/static", StaticFiles(directory=str(APP_DIR / "static")), name="static")
