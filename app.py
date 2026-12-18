@@ -910,13 +910,18 @@ def pause_queue():
     return {"paused": True}
 
 
+class ResumeRequest(BaseModel):
+    # True for "Resume all": also resume downloads paused one at a time.
+    include_held: bool = False
+
+
 @app.post("/api/queue/resume")
-def resume_queue():
+def resume_queue(req: ResumeRequest | None = None):
     try:
-        manager.resume()
+        resumed = manager.resume(include_held=bool(req and req.include_held))
     except OSError as exc:
         raise HTTPException(409, str(exc)) from exc
-    return {"paused": False}
+    return {"paused": False, "resumed": resumed}
 
 
 @app.get("/api/storage")
@@ -982,6 +987,34 @@ def cancel_job(job_id: str) -> dict:
         if proc and proc.poll() is None:
             proc.terminate()
     return {"cancelled": True}
+
+
+@app.post("/api/jobs/{job_id}/pause")
+def pause_job(job_id: str) -> dict:
+    """Pause one download. It keeps its queue place and stays paused until resumed."""
+    _job(job_id)
+    if not store.transition(job_id, ACTIVE, "paused", held=True):
+        raise HTTPException(400, "Only queued or downloading jobs can be paused")
+    with manager.process_lock:
+        proc = manager.processes.get(job_id)
+        if proc and proc.poll() is None:
+            proc.terminate()
+    return {"paused": True}
+
+
+@app.post("/api/jobs/{job_id}/resume")
+def resume_job(job_id: str) -> dict:
+    """Resume one paused download without resuming the rest of the queue."""
+    job = _job(job_id)
+    if job["status"] != "paused":
+        raise HTTPException(400, "Only paused downloads can be resumed")
+    with manager.process_lock:
+        if job_id in manager.in_flight:
+            raise HTTPException(409, "The download is still stopping. Try again shortly")
+        if not store.transition(job_id, ("paused",), "queued", held=False, next_attempt_at=0, error=""):
+            raise HTTPException(409, "Job state changed. Refresh and try again")
+    manager.wake.set()
+    return {"resumed": True, "queue_paused": bool(manager.runtime_paused or store.setting("paused", False))}
 
 
 def _retry_job(job_id):

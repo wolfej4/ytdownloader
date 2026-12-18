@@ -689,6 +689,102 @@ class ArchiveWorkflowTests(unittest.TestCase):
         self.client.post(f"/api/jobs/{first}/move", json={"position": 1})
         self.assertEqual(self.store.claim(1)["title"], "first")
 
+    def test_pause_resume_and_restart_keep_queue_order(self):
+        ids = {name: self.enqueue(url=f"https://archive.org/details/roosterteeth-{name}", title=name)
+               for name in ("a", "b", "c", "d", "e")}
+        self.assertEqual([self.store.claim(2)["title"] for _ in range(2)], ["a", "b"])
+        self.client.post(f"/api/jobs/{ids['e']}/move", json={"position": 1})
+        self.assertEqual(self.queue_titles(), ["e", "c", "d"])
+
+        # Pausing interrupts the running downloads; they stay ahead of the order you set.
+        for name in ("b", "a"):
+            self.store.transition(ids[name], ("running", "uploading"), "paused", error="Paused")
+        self.assertEqual(self.queue_titles()[2:], ["e", "c", "d"])
+        self.assertEqual(set(self.queue_titles()[:2]), {"a", "b"})
+        self.manager.resume()
+        resumed = {self.store.claim(2)["title"] for _ in range(2)}
+        self.assertEqual(resumed, {"a", "b"})
+        self.assertEqual(self.queue_titles(), ["e", "c", "d"])
+
+        # After a restart, interrupted downloads resume first and keep their
+        # relative order ("a" was paused last above, so it is ahead of "b").
+        self.store.recover()
+        self.assertEqual(self.queue_titles(), ["a", "b", "e", "c", "d"])
+        self.assertEqual(self.store.claim(1)["title"], "a")
+
+    def test_single_download_pause_and_resume_leave_the_rest_running(self):
+        ids = {name: self.enqueue(url=f"https://archive.org/details/roosterteeth-{name}", title=name)
+               for name in ("a", "b", "c")}
+        running = self.store.claim(3)
+        self.assertEqual(running["title"], "a")
+        process = Mock()
+        process.poll.return_value = None
+        self.manager.processes[ids["a"]] = process
+
+        # Pausing a running download stops only its process; others still start.
+        self.assertEqual(self.client.post(f"/api/jobs/{ids['a']}/pause").json(), {"paused": True})
+        process.terminate.assert_called_once()
+        paused = self.store.get(ids["a"])
+        self.assertEqual((paused["status"], paused["held"]), ("paused", True))
+        with self.assertRaises(Interrupted):
+            self.manager.control(ids["a"])
+        self.assertEqual(self.client.post(f"/api/jobs/{ids['c']}/pause").status_code, 200)
+        self.assertEqual(self.store.claim(3)["title"], "b")
+        self.assertIsNone(self.store.claim(3))
+        positions = {job["title"]: job["queue_position"] for job in self.client.get("/api/jobs").json()["jobs"]}
+        self.assertEqual((positions["a"], positions["b"], positions["c"]), (1, None, 2))
+
+        # Resuming the whole queue leaves individually paused downloads alone.
+        self.client.post("/api/queue/pause")
+        self.store.transition(ids["b"], ("running",), "paused", error="Paused")
+        self.manager.resume()
+        self.assertEqual([self.store.get(ids[n])["status"] for n in "abc"], ["paused", "queued", "paused"])
+
+        # Resuming one download puts it back in line with its place kept. Both
+        # started downloads stay ahead of "c"; "b" was interrupted last, so it is first.
+        self.manager.in_flight.add(ids["a"])
+        self.assertEqual(self.client.post(f"/api/jobs/{ids['a']}/resume").status_code, 409)
+        self.manager.in_flight.discard(ids["a"])
+        result = self.client.post(f"/api/jobs/{ids['a']}/resume").json()
+        self.assertEqual(result, {"resumed": True, "queue_paused": False})
+        resumed = self.store.get(ids["a"])
+        self.assertEqual((resumed["status"], resumed["held"]), ("queued", False))
+        self.assertEqual(self.queue_titles(), ["b", "a", "c"])
+        self.assertEqual([self.store.claim(3)["title"] for _ in range(2)], ["b", "a"])
+
+        self.assertEqual(self.client.post(f"/api/jobs/{ids['a']}/resume").status_code, 400)
+        self.store.update(ids["b"], status="done")
+        self.assertEqual(self.client.post(f"/api/jobs/{ids['b']}/pause").status_code, 400)
+        self.assertEqual(self.client.post("/api/jobs/unknown/pause").status_code, 404)
+
+    def test_resume_all_restarts_individually_paused_downloads(self):
+        ids = {name: self.enqueue(url=f"https://archive.org/details/roosterteeth-{name}", title=name)
+               for name in ("a", "b", "c")}
+        self.assertEqual(self.store.claim(3)["title"], "a")
+        self.manager.in_flight.add(ids["a"])
+        self.client.post(f"/api/jobs/{ids['b']}/pause")
+        self.client.post(f"/api/jobs/{ids['c']}/pause")
+
+        # The queue itself is running and a worker is busy; "Resume all" still works.
+        self.assertEqual(self.client.post("/api/queue/resume", json={"include_held": True}).json(),
+                         {"paused": False, "resumed": 2})
+        self.assertEqual([self.store.get(ids[n])["status"] for n in "abc"], ["running", "queued", "queued"])
+        self.assertFalse(self.store.get(ids["b"])["held"])
+
+        # "Pause all" then "Resume all" refuses while a worker is still stopping.
+        self.client.post("/api/queue/pause")
+        self.assertEqual(self.client.post("/api/queue/resume", json={"include_held": True}).status_code, 409)
+        self.manager.in_flight.discard(ids["a"])
+        self.store.transition(ids["a"], ("running",), "paused", error="Paused")
+        self.client.post(f"/api/jobs/{ids['b']}/pause")
+        self.assertEqual(self.client.post("/api/queue/resume", json={"include_held": True}).json()["resumed"], 2)
+        self.assertEqual([self.store.get(ids[n])["status"] for n in "abc"], ["queued"] * 3)
+        self.assertEqual(self.client.get("/api/jobs").json()["paused"], False)
+        # Without a body the old behaviour stays: held downloads remain paused.
+        self.client.post(f"/api/jobs/{ids['c']}/pause")
+        self.assertEqual(self.client.post("/api/queue/resume").json()["resumed"], 0)
+        self.assertEqual(self.store.get(ids["c"])["status"], "paused")
+
 
 if __name__ == "__main__":
     unittest.main()

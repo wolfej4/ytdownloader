@@ -377,7 +377,7 @@ async function refresh() {
       if (pastedUrls().length) checkUrls();
     }
     lastDoneCount = done;
-    $("pauseQueue").textContent = queuePaused ? "Resume queue" : "Pause queue";
+    updateQueueButtons(result);
     $("pauseReason").textContent = result.pause_reason || result.notification_error || "";
     $("queueSummary").innerHTML = queueSummary(result);
     const working = ["queued", "running", "uploading", "retry_wait"].reduce((sum, state) => sum + (result.counts[state] || 0), 0);
@@ -390,7 +390,7 @@ async function refresh() {
     $("pauseReason").textContent = error.message;
   } finally { summaryBusy = false; }
 }
-action("pauseQueue", async () => { await api(queuePaused ? "/api/queue/resume" : "/api/queue/pause", {}); await refresh(); });
+queueButtons(() => refresh());
 
 setPref("roosterteeth");
 Promise.all([loadConfig(), refresh(), refreshFollows(), pollScans(), loadLibrary()]).catch(error => toast(error.message));

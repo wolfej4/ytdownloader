@@ -47,3 +47,18 @@ function jobProgressText(job) {
   if (job.status === "retry_wait") return `retry ${new Date(job.next_attempt_at * 1000).toLocaleTimeString()}`;
   return [percent, job.eta ? job.eta + " left" : "", job.speed].filter(Boolean).join(" · ");
 }
+
+// "Pause all" stops every download; "Resume all" restarts everything, including
+// downloads paused one at a time. `after` refreshes the page that owns the buttons.
+function queueButtons(after) {
+  action("pauseAll", async () => { await api("/api/queue/pause", {}); toast("Paused all downloads."); await after(); });
+  action("resumeAll", async () => {
+    const result = await api("/api/queue/resume", {include_held: true});
+    toast(result.resumed ? `Resumed all downloads (${result.resumed.toLocaleString()} were paused).` : "Resumed all downloads.");
+    await after();
+  });
+}
+function updateQueueButtons(result) {
+  $("pauseAll").disabled = Boolean(result.paused);
+  $("resumeAll").disabled = !result.paused && !result.counts.paused;
+}

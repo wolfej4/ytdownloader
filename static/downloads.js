@@ -12,7 +12,7 @@ function transferStats(job) {
 }
 function cardStructure(job) {
   return JSON.stringify([job.status, job.title, job.show, job.url, job.error, job.attempts,
-    job.download_complete, job.next_attempt_at, Boolean(job.has_log || job.log?.length)]);
+    job.download_complete, job.next_attempt_at, Boolean(job.has_log || job.log?.length), Boolean(job.held)]);
 }
 function row(job) {
   const active = ["queued", "running", "uploading", "paused", "retry_wait"].includes(job.status);
@@ -27,10 +27,11 @@ function row(job) {
       </div>
       <div class="job-right">
         ${job.queue_position ? queueControls(job) : ""}
+        ${job.status === "paused" ? button("resume", "Resume", "Resume this download only") : active ? button("pause", "Pause", "Pause this download only. The rest of the queue keeps going.") : ""}
         ${active ? button("cancel", "Cancel") : ""}
         ${retry ? button("retry", job.download_complete ? "Retry upload" : "Retry") : ""}
         ${!active ? button("remove", "Remove", "Remove this job and its staged files. Completed history is retained.") : ""}
-        <span class="job-state ${job.status}">${escapeHtml(job.status.replace("_", " "))}</span>
+        <span class="job-state ${job.status}">${escapeHtml(job.status === "paused" && job.held ? "paused by you" : job.status.replace("_", " "))}</span>
       </div>
     </div>
     <div class="bar"><span style="width:${Math.max(0, Math.min(100, job.percent || 0))}%"></span></div>
@@ -137,7 +138,7 @@ async function refresh() {
     const result = await api("/api/jobs?" + params, undefined, "GET", controller.signal);
     if (generation !== jobGeneration) return;
     queuePaused = result.paused;
-    $("pauseQueue").textContent = queuePaused ? "Resume queue" : "Pause queue";
+    updateQueueButtons(result);
     $("pauseReason").textContent = result.pause_reason || result.notification_error || "";
     $("queueSummary").innerHTML = queueSummary(result);
     renderJobs(result.jobs);
@@ -152,7 +153,7 @@ async function refresh() {
     if (jobController === controller) jobController = null;
   }
 }
-action("pauseQueue", async () => { await api(queuePaused ? "/api/queue/resume" : "/api/queue/pause", {}); await refresh(); });
+queueButtons(() => refresh());
 let jobTimer;
 $("jobSearch").addEventListener("input", () => { clearTimeout(jobTimer); jobTimer = setTimeout(() => { jobOffset = 0; refresh(); }, 250); });
 $("jobStatus").onchange = () => { jobOffset = 0; refresh(); };
@@ -168,7 +169,9 @@ $("jobs").addEventListener("click", async event => {
   try {
     const {action: operation, jobId} = button.dataset;
     if (operation === "top") { await moveJob(jobId, 1); return; }
-    await api(operation === "remove" ? `/api/jobs/${jobId}` : `/api/jobs/${jobId}/${operation}`, {}, operation === "remove" ? "DELETE" : "POST");
+    const result = await api(operation === "remove" ? `/api/jobs/${jobId}` : `/api/jobs/${jobId}/${operation}`, {}, operation === "remove" ? "DELETE" : "POST");
+    if (operation === "resume") toast(result.queue_paused ? "Resumed. It will start when the queue is resumed." : "Resumed. It keeps its place in the queue.");
+    if (operation === "pause") toast("Paused. It stays paused until you resume it, even if the queue is resumed.");
     await refresh();
   } catch (error) { toast(error.message); }
   finally { button.disabled = false; }
