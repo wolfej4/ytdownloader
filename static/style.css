@@ -217,6 +217,7 @@ details > summary { cursor: pointer; }
 .status-chip.downloaded { color: var(--ok); border-color: #38492c; }
 .status-chip.queued { color: var(--warn); border-color: #5a3e10; }
 .status-chip.invalid { color: var(--accent); border-color: var(--accent-d); }
+.status-chip.missing, .status-chip.unavailable { color: var(--muted); }
 .url-check { margin-top: 10px; font-size: 12.5px; }
 .url-check:empty { display: none; }
 .url-check-row { display: flex; gap: 8px; align-items: baseline; padding: 3px 0; min-width: 0; }
@@ -241,6 +242,16 @@ details > summary { cursor: pointer; }
 .lib-ep .code { font-family: var(--mono); font-size: 11px; color: var(--muted); min-width: 58px; }
 .lib-ep .title { flex: 1; min-width: 0; word-break: break-word; }
 .lib-ep .meta { color: var(--muted); font-family: var(--mono); font-size: 11px; white-space: nowrap; }
+.lib-show .lib-gap-note { color: var(--warn); font-family: var(--mono); font-size: 11px; white-space: nowrap; }
+.lib-missing, .lib-gaps { margin: 6px 12px 8px 32px; display: flex; flex-direction: column; gap: 6px; }
+.lib-missing .row { gap: 8px; }
+.lib-missing > .job-btn { align-self: flex-start; }
+.lib-missing-list { border-left: 2px solid var(--line); }
+.lib-missing-list .lib-ep { padding-left: 12px; }
+.lib-gaps { font-size: 13px; padding: 8px 10px; border: 1px solid #5a3e10; border-radius: 6px; }
+.lib-gaps-head { font-family: var(--mono); font-size: 10.5px; letter-spacing: .1em; text-transform: uppercase; color: var(--warn); }
+.lib-choices { display: flex; flex-wrap: wrap; gap: 6px; }
+.lib-complete { color: var(--ok); font-size: 13px; }
 @media (max-width: 600px) { .settings-grid { grid-template-columns: 1fr; } .job-top { flex-wrap: wrap; } .section-btns { flex-wrap: wrap; } }
 
 .nav { display: flex; gap: 4px; margin-left: auto; align-self: center; }

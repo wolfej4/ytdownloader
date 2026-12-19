@@ -312,7 +312,9 @@ const openLibraryShows = new Set();
 async function loadLibrary() {
   libraryData = await api("/api/library");
   const scanned = libraryData.scanned_at ? `scanned ${new Date(libraryData.scanned_at * 1000).toLocaleString()}` : "not scanned yet";
-  $("librarySummary").textContent = `${libraryData.total_videos.toLocaleString()} videos · ${libraryData.shows.length.toLocaleString()} shows · ${bytes(libraryData.total_size)} · ${scanned}`;
+  const gapShows = libraryData.shows.filter(show => show.gaps.length).length;
+  const gaps = gapShows ? ` · ${gapShows.toLocaleString()} show${gapShows === 1 ? "" : "s"} with numbering gaps` : "";
+  $("librarySummary").textContent = `${libraryData.total_videos.toLocaleString()} videos · ${libraryData.shows.length.toLocaleString()} shows · ${bytes(libraryData.total_size)}${gaps} · ${scanned}`;
   renderLibrary();
 }
 function renderLibrary() {
@@ -335,12 +337,89 @@ function renderLibrary() {
   $("libraryList").innerHTML = libraryShown.map((show, index) => {
     const count = show.filtered ? `${show.matched.length} of ${show.count} episodes` : `${show.count.toLocaleString()} episode${show.count === 1 ? "" : "s"}`;
     const open = show.filtered || openLibraryShows.has(show.show);
-    return `<details class="lib-show" data-index="${index}" ${open ? "open" : ""}><summary><span class="name">${escapeHtml(show.show)}</span><span class="meta">${count}${show.size ? " · " + bytes(show.size) : ""}</span></summary>${open ? libraryEpisodes(show) : ""}</details>`;
+    const gapCount = show.gaps.reduce((sum, gap) => sum + gap.count, 0);
+    const gapNote = gapCount ? `<span class="lib-gap-note" title="Episode numbers missing between the ones on disk">${gapCount.toLocaleString()} gap${gapCount === 1 ? "" : "s"}</span>` : "";
+    return `<details class="lib-show" data-index="${index}" ${open ? "open" : ""}><summary><span class="name">${escapeHtml(show.show)}</span>${gapNote}<span class="meta">${count}${show.size ? " · " + bytes(show.size) : ""}</span></summary>${open ? libraryEpisodes(show) : ""}</details>`;
   }).join("");
 }
+// Missing episodes: numbering gaps on disk, and a comparison with the RT Archive catalog.
+const libraryMissing = new Map();
+const missingLabels = {missing: "not downloaded", queued: "queued", unavailable: "no archived copy"};
+const codeRange = (season, [first, last]) => {
+  const code = number => episodeCode({season, episode: number});
+  return first === last ? code(first) : `${code(first)}–${code(last)}`;
+};
+function libraryGapsHtml(show) {
+  if (!show.gaps.length || show.show === "Other videos") return "";
+  const lines = show.gaps.map(gap => `<div><b>Season ${gap.season}:</b> ${gap.ranges.map(range => escapeHtml(codeRange(gap.season, range))).join(", ")}</div>`).join("");
+  return `<div class="lib-gaps"><div class="lib-gaps-head">Missing from the numbering on disk</div>${lines}</div>`;
+}
+function libraryMissingHtml(show) {
+  const state = libraryMissing.get(show.show);
+  const button = `<button class="job-btn" data-lib-missing="${escapeHtml(show.show)}" ${state?.loading ? "disabled" : ""}>${state?.loading ? "Checking RT Archive…" : state ? "Check again" : "Compare with RT Archive"}</button>`;
+  if (!state || state.loading) return `<div class="lib-missing">${button}</div>`;
+  if (state.error) return `<div class="lib-missing">${button}<div class="notice">${escapeHtml(state.error)}</div></div>`;
+  if (!state.matched) {
+    const choices = state.candidates.map(candidate => `<button class="job-btn" data-lib-missing="${escapeHtml(show.show)}" data-show-id="${escapeHtml(candidate.id)}">${escapeHtml(candidate.title)} <span class="browse-meta">${candidate.episode_count.toLocaleString()}</span></button>`).join("");
+    return `<div class="lib-missing">${button}<div class="browse-meta">No RT Archive show is named exactly “${escapeHtml(show.show)}”.${choices ? " Pick the one to compare with:" : " Only the numbering gaps below can be checked."}</div>${choices ? `<div class="lib-choices">${choices}</div>` : ""}</div>`;
+  }
+  const {counts} = state;
+  const parts = [`${counts.present.toLocaleString()} of ${state.catalog_total.toLocaleString()} catalog episodes in this folder`];
+  if (counts.missing) parts.push(`${counts.missing.toLocaleString()} missing`);
+  if (counts.queued) parts.push(`${counts.queued.toLocaleString()} queued`);
+  if (counts.unavailable) parts.push(`${counts.unavailable.toLocaleString()} with no archived copy`);
+  const heading = `<div class="browse-meta">Compared with “${escapeHtml(state.catalog_title)}” · ${parts.join(" · ")}</div>`;
+  if (!state.episodes.length) return `<div class="lib-missing">${button}${heading}<div class="lib-complete">✓ Nothing missing — you have every archived episode.</div></div>`;
+  const queue = counts.missing ? `<button class="primary job-btn" data-lib-queue="${escapeHtml(show.show)}">Queue ${counts.missing.toLocaleString()} missing</button>` : "";
+  const rows = state.episodes.map(episode => {
+    const code = episodeCode({season: episode.season, episode: episode.episode_number});
+    const note = [episode.release_date, episode.downloaded_before ? "downloaded before, not in folder now" : ""].filter(Boolean).join(" · ");
+    return `<div class="lib-ep"><span class="code">${escapeHtml(code)}</span><span class="title">${escapeHtml(episode.title)}</span><span class="meta">${escapeHtml(note)}</span><span class="status-chip ${escapeHtml(episode.status)}">${escapeHtml(missingLabels[episode.status])}</span></div>`;
+  }).join("");
+  return `<div class="lib-missing"><div class="row">${button}${queue}</div>${heading}<div class="lib-missing-list">${rows}</div></div>`;
+}
+function rerenderLibraryShow(name) {
+  const index = libraryShown.findIndex(show => show.show === name);
+  const details = document.querySelector(`#libraryList .lib-show[data-index="${index}"]`);
+  if (index < 0 || !details) return;
+  const body = details.querySelector(".lib-body");
+  if (body) body.outerHTML = libraryEpisodes(libraryShown[index]);
+}
+async function checkLibraryMissing(name, showId = "") {
+  showId ||= libraryMissing.get(name)?.show_id || "";
+  libraryMissing.set(name, {loading: true});
+  rerenderLibraryShow(name);
+  try { libraryMissing.set(name, await api("/api/library/missing?" + new URLSearchParams({show: name, show_id: showId}))); }
+  catch (error) { libraryMissing.set(name, {error: error.message}); }
+  rerenderLibraryShow(name);
+}
+async function queueLibraryMissing(name) {
+  const state = libraryMissing.get(name);
+  const wanted = state.episodes.filter(episode => episode.status === "missing");
+  const items = wanted.map(episode => ({
+    url: currentPref === "youtube" && episode.youtube_url ? episode.youtube_url : episode.rt_url || episode.youtube_url,
+    keys: episode.keys, show: name, season: episode.season, episode: episode.episode_number,
+    title: episode.title, description: episode.description, release_date: episode.release_date}));
+  const result = await api("/api/download", {items});
+  queuedToast(result);
+  wanted.forEach(episode => episode.status = "queued");
+  state.counts.queued += wanted.length;
+  state.counts.missing = 0;
+  rerenderLibraryShow(name);
+  await refresh();
+}
+$("libraryList").addEventListener("click", event => {
+  const check = event.target.closest("[data-lib-missing]");
+  const queue = event.target.closest("[data-lib-queue]");
+  if (check) checkLibraryMissing(check.dataset.libMissing, check.dataset.showId);
+  if (queue) {
+    queue.disabled = true;
+    queueLibraryMissing(queue.dataset.libQueue).catch(error => { toast(error.message); queue.disabled = false; });
+  }
+});
 function libraryEpisodes(show) {
   const seasons = new Set(show.matched.map(episode => episode.season));
-  let lastSeason, html = "";
+  let lastSeason, html = show.show === "Other videos" ? "" : libraryMissingHtml(show) + libraryGapsHtml(show);
   for (const episode of show.matched) {
     if (seasons.size > 1 && episode.season !== lastSeason) {
       html += `<div class="lib-season">${episode.season == null ? "No season" : "Season " + episode.season}</div>`;
@@ -349,7 +428,7 @@ function libraryEpisodes(show) {
     const meta = episode.recent ? "just downloaded" : [episode.size ? bytes(episode.size) : "", episode.modified ? new Date(episode.modified * 1000).toLocaleDateString() : ""].filter(Boolean).join(" · ");
     html += `<div class="lib-ep" title="${escapeHtml(episode.path)}"><span class="code">${escapeHtml(episodeCode(episode))}</span><span class="title">${escapeHtml(episode.title)}</span><span class="meta">${escapeHtml(meta)}</span></div>`;
   }
-  return html;
+  return `<div class="lib-body">${html}</div>`;
 }
 $("libraryList").addEventListener("toggle", event => {
   const details = event.target;
@@ -358,7 +437,7 @@ $("libraryList").addEventListener("toggle", event => {
   if (!show) return;
   if (details.open) {
     openLibraryShows.add(show.show);
-    if (!details.querySelector(".lib-ep")) details.insertAdjacentHTML("beforeend", libraryEpisodes(show));
+    if (!details.querySelector(".lib-body")) details.insertAdjacentHTML("beforeend", libraryEpisodes(show));
   } else openLibraryShows.delete(show.show);
 }, true);
 let libraryFilterTimer;
