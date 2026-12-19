@@ -250,6 +250,7 @@ details > summary { cursor: pointer; }
 .lib-missing-list .lib-ep { padding-left: 12px; }
 .lib-gaps { font-size: 13px; padding: 8px 10px; border: 1px solid #5a3e10; border-radius: 6px; }
 .lib-gaps-head { font-family: var(--mono); font-size: 10.5px; letter-spacing: .1em; text-transform: uppercase; color: var(--warn); }
+.lib-toggle { display: flex; gap: 6px; align-items: center; font-size: 13px; color: var(--muted); cursor: pointer; }
 .lib-choices { display: flex; flex-wrap: wrap; gap: 6px; }
 .lib-complete { color: var(--ok); font-size: 13px; }
 @media (max-width: 600px) { .settings-grid { grid-template-columns: 1fr; } .job-top { flex-wrap: wrap; } .section-btns { flex-wrap: wrap; } }
