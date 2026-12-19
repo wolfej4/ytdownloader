@@ -344,6 +344,7 @@ function renderLibrary() {
 }
 // Missing episodes: numbering gaps on disk, and a comparison with the RT Archive catalog.
 const libraryMissing = new Map();
+let libraryHideQueued = localStorage.getItem("libraryHideQueued") === "1";
 const missingLabels = {missing: "not downloaded", queued: "queued", unavailable: "no archived copy"};
 const codeRange = (season, [first, last]) => {
   const code = number => episodeCode({season, episode: number});
@@ -371,12 +372,15 @@ function libraryMissingHtml(show) {
   const heading = `<div class="browse-meta">Compared with “${escapeHtml(state.catalog_title)}” · ${parts.join(" · ")}</div>`;
   if (!state.episodes.length) return `<div class="lib-missing">${button}${heading}<div class="lib-complete">✓ Nothing missing — you have every archived episode.</div></div>`;
   const queue = counts.missing ? `<button class="primary job-btn" data-lib-queue="${escapeHtml(show.show)}">Queue ${counts.missing.toLocaleString()} missing</button>` : "";
-  const rows = state.episodes.map(episode => {
+  const shown = libraryHideQueued ? state.episodes.filter(episode => episode.status !== "queued") : state.episodes;
+  const toggle = counts.queued ? `<label class="lib-toggle"><input type="checkbox" data-lib-hide-queued ${libraryHideQueued ? "checked" : ""}> Only show episodes not downloaded or queued</label>` : "";
+  const rows = shown.map(episode => {
     const code = episodeCode({season: episode.season, episode: episode.episode_number});
     const note = [episode.release_date, episode.downloaded_before ? "downloaded before, not in folder now" : ""].filter(Boolean).join(" · ");
     return `<div class="lib-ep"><span class="code">${escapeHtml(code)}</span><span class="title">${escapeHtml(episode.title)}</span><span class="meta">${escapeHtml(note)}</span><span class="status-chip ${escapeHtml(episode.status)}">${escapeHtml(missingLabels[episode.status])}</span></div>`;
   }).join("");
-  return `<div class="lib-missing"><div class="row">${button}${queue}</div>${heading}<div class="lib-missing-list">${rows}</div></div>`;
+  const list = rows ? `<div class="lib-missing-list">${rows}</div>` : '<div class="browse-meta">Every missing episode is already queued.</div>';
+  return `<div class="lib-missing"><div class="row">${button}${queue}</div>${heading}${toggle}${list}</div>`;
 }
 function rerenderLibraryShow(name) {
   const index = libraryShown.findIndex(show => show.show === name);
@@ -408,6 +412,12 @@ async function queueLibraryMissing(name) {
   rerenderLibraryShow(name);
   await refresh();
 }
+$("libraryList").addEventListener("change", event => {
+  if (!event.target.matches("[data-lib-hide-queued]")) return;
+  libraryHideQueued = event.target.checked;
+  localStorage.setItem("libraryHideQueued", libraryHideQueued ? "1" : "0");
+  for (const name of libraryMissing.keys()) rerenderLibraryShow(name);
+});
 $("libraryList").addEventListener("click", event => {
   const check = event.target.closest("[data-lib-missing]");
   const queue = event.target.closest("[data-lib-queue]");
