@@ -31,7 +31,7 @@ from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from downloads import MAX_WORKERS, DownloadManager, destination_id, smb_path, url_keys
+from downloads import MAX_WORKERS, DownloadManager, clean_name, destination_id, smb_path, url_keys
 from state import ACTIVE, FINISHED, JOB_SORTS, WAITING, JobStore
 
 # --------------------------------------------------------------------------
@@ -1303,6 +1303,107 @@ def _episode_sort(entry):
             entry["episode"] or 0, entry["title"].lower())
 
 
+def _numbering_gaps(episodes):
+    """Episode numbers absent from each season, as [first, last] ranges.
+
+    A season counts from episode 1 up to the highest number on disk, so
+    missing episodes at the start of a season show up too. Episodes after the
+    last one on disk cannot be inferred from file names alone.
+    """
+    seasons = {}
+    for episode in episodes:
+        if episode["season"] is not None and episode["episode"] is not None:
+            seasons.setdefault(episode["season"], set()).add(episode["episode"])
+    gaps = []
+    for season in sorted(seasons):
+        have = seasons[season]
+        ranges, start = [], None
+        for number in range(1, max(have) + 1):  # the highest number is on disk, so ranges close
+            if number not in have:
+                start = number if start is None else start
+            elif start is not None:
+                ranges.append([start, number - 1])
+                start = None
+        if ranges:
+            gaps.append({"season": season, "ranges": ranges,
+                         "count": sum(last - first + 1 for first, last in ranges)})
+    return gaps
+
+
+def _name_key(value):
+    """Loose comparison key: lower-case letters and digits only."""
+    return re.sub(r"[^0-9a-z]", "", (value or "").lower())
+
+
+def _catalog_show_for_folder(folder):
+    """The RT Archive show whose title (as a folder name) or slug matches."""
+    shows = get_shows()
+    wanted = folder.strip().lower()
+    exact = next((s for s in shows if clean_name(s.get("title") or "").lower() == wanted), None)
+    if exact:
+        return exact
+    loose = _name_key(folder)
+    return next((s for s in shows if loose and loose in (_name_key(s.get("title")), _name_key(s["id"]))), None)
+
+
+@app.get("/api/library/missing")
+def library_missing(show: str = Query(..., min_length=1), show_id: str = ""):
+    """Compare one library show folder with its RT Archive catalog."""
+    destination = destination_id(current_target())
+    _scanned_at, entries = _library_entries(destination)
+    folder = [entry for entry in entries if entry["show"] == show]
+    try:
+        match = (next((s for s in get_shows() if s["id"] == show_id), None) if show_id
+                 else _catalog_show_for_folder(show))
+    except Exception as exc:
+        raise HTTPException(502, f"Couldn't reach RT Archive: {exc}")
+    if not match:
+        loose = _name_key(show)
+        candidates = sorted((s for s in get_shows() if loose and (
+            loose in _name_key(s.get("title")) or _name_key(s.get("title")) in loose)),
+            key=lambda s: (s.get("title") or s["id"]).lower())
+        return {"show": show, "matched": False, "candidates": [
+            {"id": s["id"], "title": s.get("title") or s["id"], "episode_count": s.get("rt_episode_count", 0)}
+            for s in candidates[:20] if _name_key(s.get("title"))]}
+    title = match.get("title") or match["id"]
+    try:
+        docs, cursor = _catalog_page(match["id"])
+        while cursor:
+            more, cursor = _catalog_page(match["id"], cursor)
+            docs.extend(more)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(502, f"Couldn't reach RT Archive: {exc}")
+    catalog = _merge_episodes([_shape_episode(d, fallback_show=title) for d in docs])
+    catalog.sort(key=lambda e: e["date"])
+
+    on_disk_keys = {key for entry in entries for key in entry["keys"]}
+    on_disk_codes = {(entry["season"], entry["episode"]) for entry in folder
+                     if entry["season"] is not None and entry["episode"] is not None}
+    on_disk_titles = {_name_key(entry["title"]) for entry in folder}
+    done, pending = store.history(destination)
+    counts = {"present": 0, "missing": 0, "queued": 0, "unavailable": 0}
+    missing = []
+    for episode in catalog:
+        keys = set(episode["keys"])
+        code = (episode["season"], episode["episode_number"])
+        if (keys & on_disk_keys or (None not in code and code in on_disk_codes)
+                or _name_key(episode["title"]) in on_disk_titles):
+            counts["present"] += 1
+            continue
+        if keys & pending:
+            status = "queued"
+        elif not (episode["rt_url"] or episode["youtube_url"]):
+            status = "unavailable"
+        else:
+            status = "missing"
+        counts[status] += 1
+        missing.append({**episode, "status": status, "downloaded_before": bool(keys & done)})
+    return {"show": show, "matched": True, "show_id": match["id"], "catalog_title": title,
+            "catalog_total": len(catalog), "counts": counts, "episodes": missing}
+
+
 @app.post("/api/library/scan")
 def scan_library():
     with _library_lock:
@@ -1329,7 +1430,7 @@ def library():
     result = []
     for name, episodes in shows.items():
         episodes.sort(key=_episode_sort)
-        result.append({"show": name, "count": len(episodes),
+        result.append({"show": name, "count": len(episodes), "gaps": _numbering_gaps(episodes),
                        "size": sum(episode["size"] or 0 for episode in episodes),
                        "latest": max((episode["modified"] or 0 for episode in episodes), default=0),
                        "episodes": episodes})

@@ -78,6 +78,13 @@ Earlier versions kept their queue in memory and did not consistently configure t
 
 The **Your library** panel lists what is in the current download folder (local or SMB), grouped by show folder, with seasons, episode codes, sizes, and dates. Filter by show or episode title and sort by name, episode count, size, or most recently added. Videos directly in the root folder appear under **Other videos**. Click **Scan download folder** to build the list. The scan also records every recognised video into completed history, replacing the earlier **Scan existing downloads into history** button. Recognised names contain a `[roosterteeth-…]`, `[youtube-…]`, or 11-character YouTube `[id]`. Downloads that finish after a scan appear in the list immediately and are confirmed by the next scan. The list is saved per destination and survives restarts.
 
+### Finding missing episodes
+
+The library checks for missing episodes in two ways.
+
+- **Numbering gaps.** Each show lists the episode numbers absent between the ones on disk, season by season, counting from episode 1. For example, if Season 02 has E01, E02 and E05, then S02E03–S02E04 is listed. The show row shows how many gaps it has, and the summary line counts the shows that have any. File names alone cannot reveal episodes after the last one you have.
+- **Compare with RT Archive.** Open a show and click **Compare with RT Archive** to check the folder against the full catalog. The check matches the folder name to an RT Archive show. When no show has exactly that name, it suggests close matches (for example, the separate Red vs. Blue series) for you to pick from. An episode counts as present if a file anywhere in the library has its archive ID, or if a file in the folder has the same episode code or title. Missing episodes are labelled **not downloaded**, **queued**, or **no archived copy**. Episodes that history records as downloaded but that are no longer in the folder are marked too. **Queue N missing** downloads the ones that can be downloaded into the same show folder, using the Website/YouTube preference from the archive browser. The comparison is `GET /api/library/missing?show=<folder>`, with an optional `show_id`.
+
 While you paste URLs, each one is labelled **downloaded**, **queued**, or **not downloaded**. Downloaded videos found in the last scan show their show and episode. Tick **Skip ones already downloaded** to queue only the new ones; otherwise pasted URLs are downloaded again as before. The archive browser shows the same status next to each episode. The check is `POST /api/library/check` with `{"urls": [...]}`, and the grouped listing is `GET /api/library`.
 
 ## Jellyfin files and artwork

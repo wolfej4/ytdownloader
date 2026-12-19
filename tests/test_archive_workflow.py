@@ -565,6 +565,56 @@ class ArchiveWorkflowTests(unittest.TestCase):
         self.assertEqual(library["total_videos"], 1)
         self.assertNotIn("recent", library["shows"][0]["episodes"][0])
 
+    def test_library_reports_numbering_gaps_per_season(self):
+        for name in ("S01E01 - A [roosterteeth-1]", "S01E02 - B [roosterteeth-2]", "S01E05 - E [roosterteeth-5]"):
+            self.write_video(f"Show/Season 01/{name}.mkv")
+        for name in ("S02E03 - C [roosterteeth-23]", "S02E04 - D [roosterteeth-24]", "S02E07 - G [roosterteeth-27]"):
+            self.write_video(f"Show/Season 02/{name}.mkv")
+        self.write_video("Complete/Season 01/S01E01 - Only [roosterteeth-31].mkv")
+        self.scan_library()
+        shows = {show["show"]: show for show in self.client.get("/api/library").json()["shows"]}
+        self.assertEqual(shows["Show"]["gaps"], [
+            {"season": 1, "ranges": [[3, 4]], "count": 2},
+            {"season": 2, "ranges": [[1, 2], [5, 6]], "count": 4},
+        ])
+        self.assertEqual(shows["Complete"]["gaps"], [])
+
+    def test_library_missing_compares_a_show_folder_with_the_catalog(self):
+        self.write_video("Red vs. Blue/Season 01/S01E01 - Why Are We Here [roosterteeth-1].mkv")
+        self.write_video("Red vs. Blue/Season 01/S01E02 - No ID In Name.mkv")
+        self.write_video("Elsewhere/Mirror [youtube-abcdefghijk].mkv")
+        self.scan_library()
+        self.enqueue(url="https://archive.org/details/roosterteeth-4")
+        deleted = self.enqueue(url="https://archive.org/details/roosterteeth-5")
+        self.store.finish(deleted, [])
+
+        def doc(number, **fields):
+            return {"id": str(number), "title": f"Episode {number}", "platform": "roosterteeth",
+                    "ai_id": f"roosterteeth-{number}", "date": number,
+                    "rt_metadata": {"attributes": {"season_number": 1, "number": number}}, **fields}
+        documents = [doc(1), doc(2, title="No ID In Name"), doc(3), doc(4), doc(5),
+                     doc(6, ai_id="", platform=None),
+                     doc(7, platform="youtube", ai_id="youtube-abcdefghijk")]
+        shows = [{"id": "red-vs-blue", "title": "Red vs. Blue"}]
+        with patch.object(app, "get_shows", return_value=shows), \
+                patch.object(app, "_catalog_page", side_effect=lambda *args: (list(documents), None)):
+            result = self.client.get("/api/library/missing", params={"show": "Red vs. Blue"}).json()
+            unmatched = self.client.get("/api/library/missing", params={"show": "Unknown Show"}).json()
+        self.assertEqual((result["matched"], result["show_id"], result["catalog_total"]), (True, "red-vs-blue", 7))
+        self.assertEqual(result["counts"], {"present": 3, "missing": 2, "queued": 1, "unavailable": 1})
+        statuses = {episode["title"]: (episode["status"], episode["downloaded_before"]) for episode in result["episodes"]}
+        self.assertEqual(statuses, {"Episode 3": ("missing", False), "Episode 4": ("queued", False),
+                                    "Episode 5": ("missing", True), "Episode 6": ("unavailable", False)})
+        self.assertEqual(unmatched, {"show": "Unknown Show", "matched": False, "candidates": []})
+        shows = [{"id": "blood-gulch", "title": "Red vs. Blue: Blood Gulch Chronicles", "rt_episode_count": 101},
+                 {"id": "other", "title": "Something Else"}]
+        with patch.object(app, "get_shows", return_value=shows), \
+                patch.object(app, "_catalog_page", side_effect=lambda *args: (list(documents), None)):
+            suggested = self.client.get("/api/library/missing", params={"show": "Red vs. Blue"}).json()
+            chosen = self.client.get("/api/library/missing", params={"show": "Red vs. Blue", "show_id": "blood-gulch"}).json()
+        self.assertEqual(suggested["candidates"], [{"id": "blood-gulch", "title": "Red vs. Blue: Blood Gulch Chronicles", "episode_count": 101}])
+        self.assertEqual((chosen["matched"], chosen["counts"]["missing"]), (True, 2))
+
     def test_discord_webhook_receives_embeds_alongside_ntfy(self):
         webhook = "https://discord.com/api/webhooks/123/secret-token"
         self.config.update(ntfy_url="https://ntfy.example.com/test", discord_webhook_url=webhook)
