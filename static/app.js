@@ -12,8 +12,10 @@ async function loadConfig() {
   $("clearDiscord").disabled = !config.discord_webhook_set;
   $("pills").innerHTML = ["yt_dlp", "ffmpeg"].map(key => `<span class="pill ${config[key + "_ok"] ? "good" : "bad"}">${key.replace("_", "-")} ${config[key + "_ok"] ? "ready" : "missing"}</span>`).join(" ");
   const smb = config.smb || {};
-  $("smbStatus").textContent = config.smb_connected ? `Connected — //${smb.host}/${smb.share}` : smb.host ? "Saved share — disconnected" : "Local storage";
-  $("smbStatus").className = `pill ${config.smb_connected ? "good" : ""}`;
+  $("smbStatus").textContent = config.smb_connected ? "SMB connected" : smb.host ? "SMB disconnected" : "Local folder";
+  $("smbStatus").className = `pill ${config.smb_connected ? "good" : smb.host ? "bad" : ""}`;
+  $("destinationPath").textContent = smb.host ? `//${[smb.host, smb.share, smb.subdir].filter(Boolean).join("/")}` : config.output_dir;
+  $("stagingPath").textContent = config.staging_dir;
   for (const [key, id] of Object.entries({host: "smbHost", share: "smbShare", username: "smbUser", subdir: "smbSubdir"})) $(id).value = smb[key] || "";
 }
 action("saveSettings", async () => {
@@ -46,6 +48,51 @@ action("smbConnect", async () => {
   await loadConfig(); await loadLibrary(); toast("SMB destination saved.");
 });
 action("smbDisconnect", async () => { await api("/api/smb/disconnect", {}); await loadConfig(); await loadLibrary(); toast("New jobs will use local storage."); });
+action("useLocal", async () => {
+  const folder = $("outputDir").value.trim();
+  if (!folder) throw new Error("Enter a local folder.");
+  await api("/api/config", {output_dir: folder});
+  if ($("smbStatus").textContent !== "Local folder") await api("/api/smb/disconnect", {});
+  await loadConfig(); await loadLibrary(); toast("New jobs will save to the local folder.");
+});
+$("toggleDestination").onclick = () => {
+  const form = $("destinationForm");
+  form.hidden = !form.hidden;
+  $("toggleDestination").setAttribute("aria-expanded", String(!form.hidden));
+  $("toggleDestination").textContent = form.hidden ? "Change destination" : "Hide";
+};
+
+// Settings open in a dialog from the header.
+$("openSettings").onclick = () => $("settingsDialog").showModal();
+$("closeSettings").onclick = () => $("settingsDialog").close();
+$("settingsDialog").addEventListener("click", event => { if (event.target === $("settingsDialog")) $("settingsDialog").close(); });
+
+// Tabs for the main area; the open tab is kept in the address (#browse, #urls, #library).
+const tabNames = ["browse", "urls", "library"];
+function showTab(name, focus = false) {
+  if (!tabNames.includes(name)) name = "browse";
+  for (const tab of tabNames) {
+    const active = tab === name;
+    $("tab-" + tab).classList.toggle("active", active);
+    $("tab-" + tab).setAttribute("aria-selected", String(active));
+    $("tab-" + tab).tabIndex = active ? 0 : -1;
+    $("pane-" + tab).hidden = !active;
+  }
+  if (focus) $("tab-" + name).focus();
+  if (location.hash.slice(1) !== name) history.replaceState(null, "", "#" + name);
+}
+document.querySelector(".tabs").addEventListener("click", event => {
+  const tab = event.target.closest("[data-tab]");
+  if (tab) showTab(tab.dataset.tab);
+});
+document.querySelector(".tabs").addEventListener("keydown", event => {
+  const step = {ArrowRight: 1, ArrowLeft: -1}[event.key];
+  if (!step) return;
+  const current = tabNames.indexOf(location.hash.slice(1));
+  showTab(tabNames[(current + step + tabNames.length) % tabNames.length], true);
+});
+window.addEventListener("hashchange", () => showTab(location.hash.slice(1)));
+showTab(location.hash.slice(1));
 action("start", async () => {
   const urls = pastedUrls();
   if (!urls.length) throw new Error("Add at least one URL.");
@@ -126,19 +173,24 @@ $("showSearch").addEventListener("input", () => { clearTimeout(showTimer); showT
 async function searchShows() {
   const query = $("showSearch").value.trim();
   const results = $("showResults");
-  results.style.display = "";
-  results.textContent = "Searching…";
+  results.innerHTML = '<div class="pick-note">Searching…</div>';
   try {
     const {shows} = await api(`/api/browse/shows?q=${encodeURIComponent(query)}`);
     if ($("showSearch").value.trim() !== query) return;
-    results.innerHTML = shows.map(show => `<div class="browse-item" data-show-id="${escapeHtml(show.id)}" data-show-title="${escapeHtml(show.title)}">
-      ${show.thumbnail ? `<img src="${escapeHtml(show.thumbnail)}" alt="" loading="lazy">` : ""}<div>${escapeHtml(show.title)}<div class="browse-meta">${show.episode_count.toLocaleString()} catalog episodes</div></div></div>`).join("") || "No shows found.";
-  } catch (error) { results.textContent = error.message; }
+    results.innerHTML = shows.map(show => `<div class="browse-item ${show.id === catalog.showId ? "active" : ""}" data-show-id="${escapeHtml(show.id)}" data-show-title="${escapeHtml(show.title)}" role="button" tabindex="0">
+      ${show.thumbnail ? `<img src="${escapeHtml(show.thumbnail)}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">` : ""}<div>${escapeHtml(show.title)}<div class="browse-meta">${show.episode_count.toLocaleString()} catalog episodes</div></div></div>`).join("") || '<div class="pick-note">No shows found.</div>';
+  } catch (error) { results.innerHTML = `<div class="pick-note">${escapeHtml(error.message)}</div>`; }
 }
-$("showResults").addEventListener("click", event => {
+function pickShow(event) {
   const show = event.target.closest("[data-show-id]");
-  if (show) loadEpisodes(show.dataset.showId, show.dataset.showTitle).catch(error => toast(error.message));
-});
+  if (!show || (event.type === "keydown" && event.key !== "Enter" && event.key !== " ")) return;
+  event.preventDefault();
+  $("showResults").querySelectorAll(".browse-item.active").forEach(item => item.classList.remove("active"));
+  show.classList.add("active");
+  loadEpisodes(show.dataset.showId, show.dataset.showTitle).catch(error => toast(error.message));
+}
+$("showResults").addEventListener("click", pickShow);
+$("showResults").addEventListener("keydown", pickShow);
 $("episodeSearch").addEventListener("input", () => {
   clearTimeout(episodeTimer);
   episodeTimer = setTimeout(() => {
@@ -151,11 +203,13 @@ async function beginCatalog({showId = "", title, query = ""}) {
   catalogGeneration++;
   catalogLoading = false;
   catalog = {showId, title, query, cursor: null};
+  if (!showId) $("showResults").querySelectorAll(".browse-item.active").forEach(item => item.classList.remove("active"));
   currentEpisodes = [];
   episodesByKey = new Map();
   episodePage = 0;
   for (const id of ["episodeFilter", "seasonFilter", "yearFilter", "sourceFilter", "downloadFilter"]) $(id).value = "";
   $("episodePanel").style.display = "";
+  $("episodeEmpty").hidden = true;
   $("episodeShowTitle").textContent = title;
   await loadCatalogPage();
 }
@@ -307,14 +361,15 @@ async function pollScans() {
 }
 
 // Library view: download folder contents grouped by show.
-let libraryData = {shows: []}, libraryShown = [];
-const openLibraryShows = new Set();
+let libraryData = {shows: []}, libraryShown = [], selectedLibraryShow = null;
 async function loadLibrary() {
   libraryData = await api("/api/library");
   const scanned = libraryData.scanned_at ? `scanned ${new Date(libraryData.scanned_at * 1000).toLocaleString()}` : "not scanned yet";
   const gapShows = libraryData.shows.filter(show => show.gaps.length).length;
   const gaps = gapShows ? ` · ${gapShows.toLocaleString()} show${gapShows === 1 ? "" : "s"} with numbering gaps` : "";
   $("librarySummary").textContent = `${libraryData.total_videos.toLocaleString()} videos · ${libraryData.shows.length.toLocaleString()} shows · ${bytes(libraryData.total_size)}${gaps} · ${scanned}`;
+  const shows = libraryData.shows.filter(show => show.show !== "Other videos").length;
+  $("libraryTabNote").textContent = libraryData.total_videos ? `${shows.toLocaleString()} show${shows === 1 ? "" : "s"} · ${libraryData.total_videos.toLocaleString()} videos` : "";
   renderLibrary();
 }
 function renderLibrary() {
@@ -327,21 +382,41 @@ function renderLibrary() {
   }).filter(Boolean);
   const order = {count: (a, b) => b.count - a.count, size: (a, b) => b.size - a.size, latest: (a, b) => b.latest - a.latest};
   if (order[sort]) libraryShown.sort((a, b) => order[sort](a, b) || a.show.localeCompare(b.show));
+  if (!libraryShown.some(show => show.show === selectedLibraryShow)) selectedLibraryShow = libraryShown[0]?.show ?? null;
   if (!libraryShown.length) {
-    $("libraryList").innerHTML = libraryData.shows.length
-      ? '<div class="empty">No shows or episodes match that filter.</div>'
-      : libraryData.scanned_at ? '<div class="empty">No videos found in the download folder.</div>'
-      : '<div class="empty">Scan your download folder to see what you already have.</div>';
+    $("libraryList").innerHTML = `<div class="pick-note">${libraryData.shows.length ? "No shows or episodes match that filter."
+      : libraryData.scanned_at ? "No videos found in the download folder." : "Not scanned yet."}</div>`;
+    $("libraryDetail").innerHTML = libraryData.shows.length ? "" : '<div class="empty">Scan your download folder to see what you already have, grouped by show. Scanning also records recognised videos as downloaded, so the archive browser and the URL box can tell you what you already have.</div>';
     return;
   }
   $("libraryList").innerHTML = libraryShown.map((show, index) => {
-    const count = show.filtered ? `${show.matched.length} of ${show.count} episodes` : `${show.count.toLocaleString()} episode${show.count === 1 ? "" : "s"}`;
-    const open = show.filtered || openLibraryShows.has(show.show);
+    const count = show.filtered ? `${show.matched.length} of ${show.count} episodes` : `${show.count.toLocaleString()} ${show.show === "Other videos" ? "video" : "episode"}${show.count === 1 ? "" : "s"}`;
     const gapCount = show.gaps.reduce((sum, gap) => sum + gap.count, 0);
     const gapNote = gapCount ? `<span class="lib-gap-note" title="Episode numbers missing between the ones on disk">${gapCount.toLocaleString()} gap${gapCount === 1 ? "" : "s"}</span>` : "";
-    return `<details class="lib-show" data-index="${index}" ${open ? "open" : ""}><summary><span class="name">${escapeHtml(show.show)}</span>${gapNote}<span class="meta">${count}${show.size ? " · " + bytes(show.size) : ""}</span></summary>${open ? libraryEpisodes(show) : ""}</details>`;
+    const active = show.show === selectedLibraryShow;
+    return `<div class="browse-item ${active ? "active" : ""}" data-index="${index}" role="button" tabindex="0" aria-pressed="${active}"><div class="grow">${escapeHtml(show.show)}<div class="browse-meta">${count}${show.size ? " · " + bytes(show.size) : ""}</div></div>${gapNote}</div>`;
   }).join("");
+  renderLibraryDetail();
 }
+function renderLibraryDetail() {
+  const show = libraryShown.find(item => item.show === selectedLibraryShow);
+  if (!show) { $("libraryDetail").innerHTML = ""; return; }
+  const count = `${show.count.toLocaleString()} ${show.show === "Other videos" ? "video" : "episode"}${show.count === 1 ? "" : "s"}`;
+  $("libraryDetail").innerHTML = `<div class="detail-head"><h2>${escapeHtml(show.show)}</h2><span class="browse-meta">${count}${show.size ? " · " + bytes(show.size) : ""}</span></div>${libraryEpisodes(show)}`;
+}
+function pickLibraryShow(event) {
+  const item = event.target.closest("[data-index]");
+  if (!item || (event.type === "keydown" && event.key !== "Enter" && event.key !== " ")) return;
+  event.preventDefault();
+  selectedLibraryShow = libraryShown[Number(item.dataset.index)]?.show ?? null;
+  $("libraryList").querySelectorAll(".browse-item").forEach(row => {
+    row.classList.toggle("active", row === item);
+    row.setAttribute("aria-pressed", String(row === item));
+  });
+  renderLibraryDetail();
+}
+$("libraryList").addEventListener("click", pickLibraryShow);
+$("libraryList").addEventListener("keydown", pickLibraryShow);
 // Missing episodes: numbering gaps on disk, and a comparison with the RT Archive catalog.
 const libraryMissing = new Map();
 let libraryHideQueued = localStorage.getItem("libraryHideQueued") === "1";
@@ -383,11 +458,7 @@ function libraryMissingHtml(show) {
   return `<div class="lib-missing"><div class="row">${button}${queue}</div>${heading}${toggle}${list}</div>`;
 }
 function rerenderLibraryShow(name) {
-  const index = libraryShown.findIndex(show => show.show === name);
-  const details = document.querySelector(`#libraryList .lib-show[data-index="${index}"]`);
-  if (index < 0 || !details) return;
-  const body = details.querySelector(".lib-body");
-  if (body) body.outerHTML = libraryEpisodes(libraryShown[index]);
+  if (name === selectedLibraryShow) renderLibraryDetail();
 }
 async function checkLibraryMissing(name, showId = "") {
   showId ||= libraryMissing.get(name)?.show_id || "";
@@ -412,13 +483,13 @@ async function queueLibraryMissing(name) {
   rerenderLibraryShow(name);
   await refresh();
 }
-$("libraryList").addEventListener("change", event => {
+$("libraryDetail").addEventListener("change", event => {
   if (!event.target.matches("[data-lib-hide-queued]")) return;
   libraryHideQueued = event.target.checked;
   localStorage.setItem("libraryHideQueued", libraryHideQueued ? "1" : "0");
   for (const name of libraryMissing.keys()) rerenderLibraryShow(name);
 });
-$("libraryList").addEventListener("click", event => {
+$("libraryDetail").addEventListener("click", event => {
   const check = event.target.closest("[data-lib-missing]");
   const queue = event.target.closest("[data-lib-queue]");
   if (check) checkLibraryMissing(check.dataset.libMissing, check.dataset.showId);
@@ -440,16 +511,6 @@ function libraryEpisodes(show) {
   }
   return `<div class="lib-body">${html}</div>`;
 }
-$("libraryList").addEventListener("toggle", event => {
-  const details = event.target;
-  if (!details.matches(".lib-show")) return;
-  const show = libraryShown[Number(details.dataset.index)];
-  if (!show) return;
-  if (details.open) {
-    openLibraryShows.add(show.show);
-    if (!details.querySelector(".lib-body")) details.insertAdjacentHTML("beforeend", libraryEpisodes(show));
-  } else openLibraryShows.delete(show.show);
-}, true);
 let libraryFilterTimer;
 $("libraryFilter").addEventListener("input", () => { clearTimeout(libraryFilterTimer); libraryFilterTimer = setTimeout(renderLibrary, 200); });
 $("librarySort").onchange = renderLibrary;
@@ -471,6 +532,11 @@ async function refresh() {
     updateQueueButtons(result);
     $("pauseReason").textContent = result.pause_reason || result.notification_error || "";
     $("queueSummary").innerHTML = queueSummary(result);
+    const count = (...states) => states.reduce((sum, state) => sum + (result.counts[state] || 0), 0);
+    const speed = result.transfer_rate ? rate(result.transfer_rate).split(" ") : ["—", ""];
+    $("queueStats").innerHTML = [[count("running", "uploading").toLocaleString(), "", "Active"],
+      [count("queued", "retry_wait").toLocaleString(), "", "Waiting"], [speed[0], speed.slice(1).join(" "), "Speed"]]
+      .map(([value, unit, name]) => `<div class="stat"><b>${escapeHtml(value)}${unit ? `<small> ${escapeHtml(unit)}</small>` : ""}</b><span>${name}</span></div>`).join("");
     const working = ["queued", "running", "uploading", "retry_wait"].reduce((sum, state) => sum + (result.counts[state] || 0), 0);
     $("navActive").textContent = working ? working.toLocaleString() : "";
     const active = result.jobs.filter(job => ["running", "uploading", "retry_wait"].includes(job.status))
@@ -484,7 +550,7 @@ async function refresh() {
 queueButtons(() => refresh());
 
 setPref("roosterteeth");
-Promise.all([loadConfig(), refresh(), refreshFollows(), pollScans(), loadLibrary()]).catch(error => toast(error.message));
+Promise.all([loadConfig(), refresh(), refreshFollows(), pollScans(), loadLibrary(), searchShows()]).catch(error => toast(error.message));
 setInterval(() => { if (!document.hidden) refresh(); }, 3000);
 let auxiliaryBusy = false;
 async function refreshAuxiliary() {

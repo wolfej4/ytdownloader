@@ -7,201 +7,203 @@
 <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
-<div class="wrap">
+<div class="wrap app">
   <header>
     <h1 class="mark">RT&nbsp;Grabber<span class="dot">.</span></h1>
     <span class="tag" id="pills"></span>
     <nav class="nav"><a href="/" aria-current="page">Grabber</a><a href="/downloads">Downloads<span class="count" id="navActive"></span></a></nav>
+    <button class="header-btn" id="openSettings" aria-haspopup="dialog">⚙ Settings</button>
   </header>
-  <p class="sub">Paste IA Links, archive.org pages, or YouTube URLs. Files land in your chosen folder, organized for Jellyfin with thumbnails.</p>
 
-  <div class="panel">
-    <div class="row spread" style="margin-bottom:14px">
-      <span class="label" style="margin:0">SMB Network Share</span>
-      <span id="smbStatus" class="pill">Not connected</span>
-    </div>
-    <div class="smb-grid">
-      <div>
-        <span class="label">Host</span>
-        <input type="text" id="smbHost" spellcheck="false" placeholder="192.168.1.100" />
+  <div class="layout">
+    <main class="panel main-panel">
+      <div class="tabs" role="tablist">
+        <button class="tab" role="tab" id="tab-browse" data-tab="browse" aria-controls="pane-browse">Browse RT Archive</button>
+        <button class="tab" role="tab" id="tab-urls" data-tab="urls" aria-controls="pane-urls">Paste URLs</button>
+        <button class="tab" role="tab" id="tab-library" data-tab="library" aria-controls="pane-library">Your library<span class="tab-note" id="libraryTabNote"></span></button>
       </div>
-      <div>
-        <span class="label">Share</span>
-        <input type="text" id="smbShare" spellcheck="false" placeholder="media" />
-      </div>
-      <div>
-        <span class="label">Username</span>
-        <input type="text" id="smbUser" spellcheck="false" autocomplete="off" placeholder="user" />
-      </div>
-      <div>
-        <span class="label">Password</span>
-        <input type="password" id="smbPass" autocomplete="off" placeholder="••••••" />
-      </div>
-    </div>
-    <div style="margin-top:10px">
-      <span class="label">Subdirectory on share (optional)</span>
-      <input type="text" id="smbSubdir" spellcheck="false" placeholder="RoosterTeeth" />
-    </div>
-    <div class="row" style="margin-top:13px;gap:8px">
-      <button class="primary" id="smbConnect">Connect</button>
-      <button id="smbDisconnect">Disconnect</button>
-    </div>
-  </div>
 
-  <details class="panel" id="settingsPanel">
-    <summary>Storage, retries, and notifications</summary>
-    <div class="settings-grid">
-      <label>Local download folder<input type="text" id="outputDir" /></label>
-      <label>Staging folder<input type="text" id="stagingDir" /></label>
-      <label>Free space reserve (GiB)<input type="number" id="minFree" min="0" step="0.5" /></label>
-      <label>Automatic retries<input type="number" id="maxRetries" min="0" max="10" /></label>
-      <label>Initial retry delay (seconds)<input type="number" id="retryDelay" min="1" max="300" /></label>
-      <label>Bandwidth per worker<input type="text" id="bandwidth" placeholder="5M, 500K, or blank for unlimited" /></label>
-      <label>ntfy topic URL<input type="text" id="ntfyUrl" placeholder="https://ntfy.example.com/rt-grabber" /></label>
-      <label>ntfy access token<input type="password" id="ntfyToken" autocomplete="new-password" /></label>
-      <label>Discord webhook URL<input type="password" id="discordWebhook" autocomplete="new-password" spellcheck="false" /></label>
-      <label>Proxmox pool status file (optional)<input type="text" id="poolFile" /></label>
-      <label>Pool usage pause threshold (%)<input type="number" id="poolThreshold" min="50" max="99.9" step="0.1" /></label>
-    </div>
-    <div class="controls">
-      <button id="saveSettings" class="primary">Save settings</button>
-      <button id="testNtfy">Send test notification</button>
-      <button id="clearNtfyToken">Clear saved token</button>
-      <button id="clearDiscord">Remove Discord webhook</button>
-      <button id="checkStorage">Check storage</button>
-    </div>
-    <p class="browse-meta">Mount staging on storage with room for active downloads. Saved tokens and webhooks stay hidden. Notifications go to ntfy, Discord, or both. In Discord, create a webhook under a channel's Edit Channel → Integrations → Webhooks. Bandwidth applies separately to each worker.</p>
-    <div id="storageStatus" class="notice" role="status"></div>
-  </details>
+      <section class="pane" id="pane-browse" role="tabpanel" aria-labelledby="tab-browse">
+        <div class="split">
+          <div class="split-list">
+            <input type="text" id="showSearch" spellcheck="false" aria-label="Search shows" placeholder="Search shows…" />
+            <div id="showResults" class="pick-list"></div>
+            <input type="text" id="episodeSearch" spellcheck="false" aria-label="Search episode titles"
+                   placeholder="…or search episode titles" title="Matches titles that start with what you type" />
+          </div>
 
-  <div class="panel">
-    <label class="label" for="urls">URLs — one per line</label>
-    <textarea id="urls" spellcheck="false" placeholder="https://archive.org/details/...&#10;https://www.youtube.com/watch?v=..."></textarea>
-    <div id="urlCheck" class="url-check" role="status" aria-live="polite"></div>
-    <div class="row spread" style="margin-top:13px;">
-      <div class="row" style="gap:8px">
-        <span class="label" style="margin:0">Workers</span>
-        <input type="number" id="workerCount" min="1" max="50" value="3" style="width:70px;min-width:unset;padding:8px 10px" />
-        <button id="saveWorkers" style="padding:8px 14px;font-size:13px">Save</button>
-      </div>
-      <div class="row" style="gap:12px">
-        <label style="font-size:12.5px;color:var(--muted);display:flex;gap:6px;align-items:center;cursor:pointer">
-          <input type="checkbox" id="skipDownloaded"> Skip ones already downloaded
-        </label>
-        <button class="primary" id="start">Start downloads</button>
-      </div>
-    </div>
-  </div>
+          <div class="split-detail">
+            <div id="episodeEmpty" class="empty">Pick a show on the left to see its episodes, or search episode titles.</div>
+            <div id="episodePanel" style="display:none">
+              <div class="detail-head">
+                <h2 id="episodeShowTitle"></h2>
+                <div class="row" style="gap:6px">
+                  <span class="label" style="margin:0">Prefer</span>
+                  <button class="job-btn pref-btn" id="prefRt" data-pref="roosterteeth">Website</button>
+                  <button class="job-btn pref-btn" id="prefYt" data-pref="youtube">YouTube</button>
+                </div>
+              </div>
+              <span id="episodeCount" class="browse-meta" role="status"></span>
+              <div class="controls filters">
+                <input type="text" id="episodeFilter" aria-label="Filter loaded episodes" placeholder="Filter loaded titles" />
+                <select id="seasonFilter" aria-label="Season"><option value="">All seasons</option></select>
+                <select id="yearFilter" aria-label="Year"><option value="">All years</option></select>
+                <select id="sourceFilter" aria-label="Source"><option value="">Either source</option><option value="roosterteeth">Website available</option><option value="youtube">YouTube available</option></select>
+                <select id="downloadFilter" aria-label="Download status"><option value="">Any download status</option><option value="missing">Missing</option><option value="queued">Queued or failed</option><option value="downloaded">Downloaded</option></select>
+              </div>
+              <div class="controls">
+                <label class="check-label"><input type="checkbox" id="selectAllEpisodes"> Select all</label>
+                <button id="selectMissing">Select missing</button>
+                <button id="loadMoreEpisodes">Load next page</button>
+                <button id="loadAllEpisodes">Load all remaining</button>
+              </div>
+              <div id="episodeList" class="pick-list episode-list"></div>
+              <div class="foot">
+                <div class="row" style="gap:8px">
+                  <button class="job-btn" id="previousEpisodes">‹ Previous</button><span id="episodePage" class="browse-meta"></span><button class="job-btn" id="nextEpisodes">Next ›</button>
+                </div>
+                <button class="primary" id="queueSelected">Queue selected</button>
+              </div>
+              <div class="follow-bar">
+                <button id="followShow">Follow this show</button>
+                <label class="check-label">Check every <input type="number" id="followHours" value="6" min="0.25" max="720" step="0.25" /> hours</label>
+                <label class="check-label"><input type="checkbox" id="followAuto"> Queue newly archived episodes</label>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
 
-  <div class="panel">
-    <div class="row spread" style="margin-bottom:14px">
-      <span class="label" style="margin:0">Browse RT Archive</span>
-      <div class="row" style="gap:6px">
-        <span class="label" style="margin:0">Prefer</span>
-        <button class="job-btn pref-btn" id="prefRt" data-pref="roosterteeth">Website</button>
-        <button class="job-btn pref-btn" id="prefYt" data-pref="youtube">YouTube</button>
-      </div>
-    </div>
-    <input type="text" id="showSearch" spellcheck="false" placeholder="Search shows…" />
-    <div id="showResults" class="browse-list" style="display:none"></div>
+      <section class="pane" id="pane-urls" role="tabpanel" aria-labelledby="tab-urls">
+        <label class="label" for="urls">URLs — one per line</label>
+        <textarea id="urls" spellcheck="false" placeholder="https://archive.org/details/...&#10;https://www.youtube.com/watch?v=..."></textarea>
+        <div id="urlCheck" class="url-check" role="status" aria-live="polite"></div>
+        <div class="foot">
+          <label class="check-label"><input type="checkbox" id="skipDownloaded"> Skip ones already downloaded</label>
+          <button class="primary" id="start">Start downloads</button>
+        </div>
+      </section>
 
-    <input type="text" id="episodeSearch" spellcheck="false"
-           placeholder="…or search episodes directly by title (starts with)"
-           style="margin-top:10px" />
+      <section class="pane" id="pane-library" role="tabpanel" aria-labelledby="tab-library">
+        <div class="split">
+          <div class="split-list">
+            <div class="row" style="gap:8px">
+              <input type="text" id="libraryFilter" aria-label="Filter library" placeholder="Filter…" title="Filter shows or episode titles" />
+              <select id="librarySort" aria-label="Sort shows">
+                <option value="name">A–Z</option>
+                <option value="count">Most episodes</option>
+                <option value="size">Largest</option>
+                <option value="latest">Recently added</option>
+              </select>
+            </div>
+            <div id="libraryList" class="pick-list"></div>
+            <button class="primary" id="scanLibrary">Scan download folder</button>
+            <div id="libraryStatus" class="browse-meta" role="status"></div>
+            <div id="librarySummary" class="browse-meta"></div>
+          </div>
+          <div class="split-detail" id="libraryDetail" aria-live="polite"></div>
+        </div>
+      </section>
+    </main>
 
-    <div id="episodePanel" style="display:none;margin-top:14px">
-      <div class="row spread" style="margin-bottom:8px">
-        <span class="job-title" id="episodeShowTitle"></span>
-        <label style="font-size:12px;color:var(--muted);display:flex;gap:6px;align-items:center;cursor:pointer">
-          <input type="checkbox" id="selectAllEpisodes"> Select all
-        </label>
+    <aside class="side">
+      <div class="panel">
+        <div class="panel-head">
+          <span class="label">Downloading now</span>
+          <a class="link" href="/downloads">Open monitor →</a>
+        </div>
+        <div class="stats-row" id="queueStats"></div>
+        <div id="queueSummary" class="summary" role="status"></div>
+        <div id="pauseReason" class="notice" role="alert"></div>
+        <div id="activeJobs"></div>
+        <div class="row side-actions">
+          <button class="job-btn" id="pauseAll">Pause all</button>
+          <button class="job-btn" id="resumeAll">Resume all</button>
+          <span class="workers">
+            <label for="workerCount">Workers</label>
+            <input type="number" id="workerCount" min="1" max="50" value="3" />
+            <button class="job-btn" id="saveWorkers">Save</button>
+          </span>
+        </div>
       </div>
-      <div class="controls filters">
-        <input type="text" id="episodeFilter" aria-label="Filter loaded episodes" placeholder="Filter loaded titles" />
-        <select id="seasonFilter" aria-label="Season"><option value="">All seasons</option></select>
-        <select id="yearFilter" aria-label="Year"><option value="">All years</option></select>
-        <select id="sourceFilter" aria-label="Source"><option value="">Either source</option><option value="roosterteeth">Website available</option><option value="youtube">YouTube available</option></select>
-        <select id="downloadFilter" aria-label="Download status"><option value="">Any download status</option><option value="missing">Missing</option><option value="queued">Queued or failed</option><option value="downloaded">Downloaded</option></select>
-      </div>
-      <div class="controls">
-        <button id="selectMissing">Select missing</button>
-        <button id="loadMoreEpisodes">Load next page</button>
-        <button id="loadAllEpisodes">Load all remaining</button>
-        <button id="followShow">Follow this show</button>
-        <span id="episodeCount" class="browse-meta" role="status"></span>
-      </div>
-      <div id="episodeList" class="browse-list"></div>
-      <div class="controls">
-        <button id="previousEpisodes">Previous</button><span id="episodePage" class="browse-meta"></span><button id="nextEpisodes">Next</button>
-      </div>
-      <div class="row" style="margin-top:12px;justify-content:flex-end">
-        <button class="primary" id="queueSelected">Queue selected</button>
-      </div>
-    </div>
-  </div>
 
-  <details class="panel">
-    <summary>Followed shows</summary>
-    <div class="controls">
-      <label>Check every <input type="number" id="followHours" value="6" min="0.25" max="720" step="0.25" /> hours</label>
-      <label><input type="checkbox" id="followAuto"> Queue newly archived episodes</label>
-      <button id="checkFollows">Check now</button>
-    </div>
-    <p class="browse-meta">The first check records the existing catalog. Later checks detect newly archived episodes. Choose the interval and automatic queue option before following a show.</p>
-    <div id="follows"></div>
-  </details>
+      <div class="panel">
+        <div class="panel-head">
+          <span class="label">Saving to</span>
+          <span id="smbStatus" class="pill">Local storage</span>
+        </div>
+        <code class="dest" id="destinationPath"></code>
+        <div class="kv"><span>Staging</span><b id="stagingPath"></b></div>
+        <div id="storageStatus" class="notice" role="status"></div>
+        <div class="row side-actions">
+          <button class="job-btn" id="toggleDestination" aria-expanded="false" aria-controls="destinationForm">Change destination</button>
+          <button class="job-btn" id="checkStorage">Check storage</button>
+        </div>
+        <div id="destinationForm" class="dest-form" hidden>
+          <span class="label">Network share (SMB)</span>
+          <div class="smb-grid">
+            <input type="text" id="smbHost" spellcheck="false" aria-label="Host" placeholder="Host, e.g. 192.168.1.100" />
+            <input type="text" id="smbShare" spellcheck="false" aria-label="Share" placeholder="Share, e.g. media" />
+            <input type="text" id="smbUser" spellcheck="false" autocomplete="off" aria-label="Username" placeholder="Username" />
+            <input type="password" id="smbPass" autocomplete="off" aria-label="Password" placeholder="Password" />
+          </div>
+          <input type="text" id="smbSubdir" spellcheck="false" aria-label="Subdirectory on share (optional)" placeholder="Subdirectory on share (optional)" />
+          <div class="row" style="gap:8px">
+            <button class="primary job-btn" id="smbConnect">Connect</button>
+            <button class="job-btn" id="smbDisconnect">Disconnect</button>
+          </div>
+          <span class="label">Local folder</span>
+          <input type="text" id="outputDir" spellcheck="false" aria-label="Local download folder" />
+          <div class="row" style="gap:8px">
+            <button class="job-btn" id="useLocal">Use this local folder</button>
+          </div>
+          <p class="browse-meta" style="margin:0">Downloads go to the network share while it is connected, otherwise to the local folder. Jobs already queued keep their original destination.</p>
+        </div>
+      </div>
 
-  <div class="panel">
-    <div class="row spread" style="margin-bottom:10px">
-      <span class="label" style="margin:0">Thumbnails</span>
-    </div>
-    <p class="sub" style="margin:0 0 14px">
-      Scans your download folder for videos missing a sidecar thumbnail, or a
-      show folder missing cover art, and fetches them automatically.
-    </p>
-    <div class="row spread">
-      <button class="primary pref-btn" id="scanThumbs">Scan for missing thumbnails</button>
-      <span class="browse-meta" id="scanStatus"></span>
-    </div>
-  </div>
+      <div class="panel">
+        <div class="panel-head">
+          <span class="label">Followed shows</span>
+          <button class="job-btn" id="checkFollows">Check now</button>
+        </div>
+        <div id="follows"></div>
+      </div>
 
-  <div class="panel" id="libraryPanel">
-    <div class="row spread" style="margin-bottom:10px">
-      <span class="label" style="margin:0">Your library</span>
-      <span class="browse-meta" id="librarySummary"></span>
-    </div>
-    <p class="sub" style="margin:0 0 14px">
-      What's in your download folder, grouped by show. Scanning also records
-      recognised videos as downloaded, so the archive browser and the URL box
-      can tell you what you already have.
-    </p>
-    <div class="controls">
-      <button class="primary" id="scanLibrary">Scan download folder</button>
-      <span id="libraryStatus" class="browse-meta" role="status"></span>
-    </div>
-    <div class="controls filters">
-      <input type="text" id="libraryFilter" aria-label="Filter library" placeholder="Filter shows or episode titles" />
-      <select id="librarySort" aria-label="Sort shows">
-        <option value="name">Show name (A–Z)</option>
-        <option value="count">Most episodes</option>
-        <option value="size">Largest</option>
-        <option value="latest">Recently added</option>
-      </select>
-    </div>
-    <div id="libraryList" class="lib-list"></div>
-  </div>
-
-  <div class="panel">
-    <div class="row spread" style="margin-bottom:10px">
-      <span class="label" style="margin:0">Downloads</span>
-      <a class="link" href="/downloads">Open download monitor →</a>
-    </div>
-    <div id="queueSummary" class="summary" role="status"></div>
-    <div id="pauseReason" class="notice" role="alert"></div>
-    <div id="activeJobs"></div>
-    <div class="controls"><button id="pauseAll">Pause all</button><button id="resumeAll">Resume all</button></div>
+      <div class="panel">
+        <div class="panel-head"><span class="label">Thumbnails</span></div>
+        <p class="browse-meta" style="margin:0 0 10px">Adds missing episode thumbnails and show cover art to your download folder.</p>
+        <button class="job-btn" id="scanThumbs">Scan for missing thumbnails</button>
+        <div class="browse-meta" id="scanStatus" style="margin-top:8px"></div>
+      </div>
+    </aside>
   </div>
 </div>
+
+<dialog id="settingsDialog" class="settings-dialog" aria-labelledby="settingsTitle">
+  <div class="panel-head">
+    <h2 id="settingsTitle">Settings</h2>
+    <button class="job-btn" id="closeSettings" aria-label="Close settings">✕</button>
+  </div>
+  <div class="settings-grid">
+    <label>Staging folder<input type="text" id="stagingDir" /></label>
+    <label>Free space reserve (GiB)<input type="number" id="minFree" min="0" step="0.5" /></label>
+    <label>Automatic retries<input type="number" id="maxRetries" min="0" max="10" /></label>
+    <label>Initial retry delay (seconds)<input type="number" id="retryDelay" min="1" max="300" /></label>
+    <label>Bandwidth per worker<input type="text" id="bandwidth" placeholder="5M, 500K, or blank for unlimited" /></label>
+    <label>ntfy topic URL<input type="text" id="ntfyUrl" placeholder="https://ntfy.example.com/rt-grabber" /></label>
+    <label>ntfy access token<input type="password" id="ntfyToken" autocomplete="new-password" /></label>
+    <label>Discord webhook URL<input type="password" id="discordWebhook" autocomplete="new-password" spellcheck="false" /></label>
+    <label>Proxmox pool status file (optional)<input type="text" id="poolFile" /></label>
+    <label>Pool usage pause threshold (%)<input type="number" id="poolThreshold" min="50" max="99.9" step="0.1" /></label>
+  </div>
+  <p class="browse-meta">Mount staging on storage with room for active downloads. Saved tokens and webhooks stay hidden. Notifications go to ntfy, Discord, or both. In Discord, create a webhook under a channel's Edit Channel → Integrations → Webhooks. Bandwidth applies separately to each worker. The local download folder is under Saving to.</p>
+  <div class="controls">
+    <button id="saveSettings" class="primary">Save settings</button>
+    <button id="testNtfy">Send test notification</button>
+    <button id="clearNtfyToken">Clear saved token</button>
+    <button id="clearDiscord">Remove Discord webhook</button>
+  </div>
+</dialog>
 
 <div class="toast" id="toast"></div>
 <button class="to-top" id="toTop" title="Back to top" aria-label="Back to top">&uarr;</button>
