@@ -1,6 +1,9 @@
 fastapi
 uvicorn[standard]
 aiofiles
-yt-dlp
+# The default extras include yt-dlp-ejs, which solves YouTube's JavaScript challenges.
+yt-dlp[default]
+# JavaScript runtime that yt-dlp uses to run those challenge scripts.
+deno
 smbprotocol
 requests

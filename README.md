@@ -12,7 +12,7 @@ cd ytdownloader
 docker compose up -d --build
 ```
 
-Open `http://YOUR-DOCKER-HOST:8765`. The Docker image includes Python, yt-dlp, and ffmpeg. It uses three persistent mounts.
+Open `http://YOUR-DOCKER-HOST:8765`. The Docker image includes Python, yt-dlp, ffmpeg, and Deno. yt-dlp uses Deno, a JavaScript runtime, to solve YouTube's download challenges; without it, YouTube downloads warn that no JavaScript runtime was found and some formats may be missing. It uses three persistent mounts.
 
 | Container path | Contents |
 | --- | --- |
@@ -28,7 +28,7 @@ In Portainer or Dockhand, deploy this folder as a Compose project with its repos
 
 ## Native setup
 
-Install Python 3.10 or later and ffmpeg, including `ffprobe` if you use it independently to inspect your library. Run these commands in the repository folder.
+Install Python 3.10 or later and ffmpeg, including `ffprobe` if you use it independently to inspect your library. The requirements install yt-dlp with its YouTube challenge scripts and Deno, the JavaScript runtime they need, into the virtual environment. Run these commands in the repository folder.
 
 ```bash
 python -m venv .venv
