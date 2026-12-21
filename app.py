@@ -810,6 +810,7 @@ def get_config() -> dict:
     result = {key: value for key, value in config.items() if key not in SECRET_SETTINGS}
     smb = config.get("smb", {})
     result.update(yt_dlp_ok=shutil.which(YT_DLP) is not None, ffmpeg_ok=shutil.which(FFMPEG_BIN) is not None,
+                  deno_ok=shutil.which("deno") is not None,
                   smb_connected=_smb_connected, ntfy_token_set=bool(config.get("ntfy_token")),
                   discord_webhook_set=bool(config.get("discord_webhook_url")),
                   smb={key: value for key, value in smb.items() if key != "password"})

@@ -10,7 +10,7 @@ async function loadConfig() {
   $("ntfyToken").placeholder = config.ntfy_token_set ? "Saved token — leave blank to keep" : "Optional access token";
   $("discordWebhook").placeholder = config.discord_webhook_set ? "Saved webhook — leave blank to keep" : "https://discord.com/api/webhooks/…";
   $("clearDiscord").disabled = !config.discord_webhook_set;
-  $("pills").innerHTML = ["yt_dlp", "ffmpeg"].map(key => `<span class="pill ${config[key + "_ok"] ? "good" : "bad"}">${key.replace("_", "-")} ${config[key + "_ok"] ? "ready" : "missing"}</span>`).join(" ");
+  $("pills").innerHTML = ["yt_dlp", "ffmpeg", "deno"].map(key => `<span class="pill ${config[key + "_ok"] ? "good" : "bad"}" ${key === "deno" ? 'title="JavaScript runtime yt-dlp needs for YouTube downloads"' : ""}>${key.replace("_", "-")} ${config[key + "_ok"] ? "ready" : "missing"}</span>`).join(" ");
   const smb = config.smb || {};
   $("smbStatus").textContent = config.smb_connected ? "SMB connected" : smb.host ? "SMB disconnected" : "Local folder";
   $("smbStatus").className = `pill ${config.smb_connected ? "good" : smb.host ? "bad" : ""}`;
