@@ -12,17 +12,26 @@
     <h1 class="mark">RT&nbsp;Grabber<span class="dot">.</span></h1>
     <nav class="nav"><a href="/">Grabber</a><a href="/downloads" aria-current="page">Downloads</a></nav>
   </header>
-  <p class="sub">Every transfer, live. Sort by progress, time left, or speed to see what is about to finish and what is stuck. Give a waiting download a lower queue number, or move it to the top, to get it sooner.</p>
+  <p class="sub">Every transfer, live. Filter by show or season, tick downloads to cancel, pause, or move many at once, and use “Already downloaded” to find episodes you have already got. Give a waiting download a lower queue number, or move it to the top, to get it sooner.</p>
 
   <div id="queueSummary" class="summary" role="status"></div>
   <div id="pauseReason" class="notice" role="alert"></div>
 
-  <div class="controls filters">
+  <div class="controls">
     <button id="pauseAll">Pause all</button>
     <button id="resumeAll">Resume all</button>
+  </div>
+  <div class="dl-filters">
     <input type="text" id="jobSearch" aria-label="Search transfers" placeholder="Search titles, shows, URLs, or errors" />
+    <select id="jobShow" aria-label="Show"><option value="">All shows</option></select>
+    <select id="jobSeason" aria-label="Season" disabled><option value="">All seasons</option></select>
+    <select id="jobHave" aria-label="Downloaded before">
+      <option value="">Downloaded before or not</option>
+      <option value="true">Already downloaded</option>
+      <option value="false">Not downloaded before</option>
+    </select>
     <select id="jobStatus" aria-label="Transfer status">
-      <option value="">All statuses</option><option>queued</option><option value="running">downloading</option><option>uploading</option>
+      <option value="">All statuses</option><option value="waiting">waiting (queued, paused, retry)</option><option>queued</option><option value="running">downloading</option><option>uploading</option>
       <option value="retry_wait">retry wait</option><option>paused</option><option>done</option><option>error</option><option>cancelled</option>
     </select>
     <select id="jobSort" aria-label="Sort transfers">
@@ -37,6 +46,21 @@
       <option value="status">Status (active first)</option>
       <option value="title">Title (A–Z)</option>
     </select>
+  </div>
+  <div class="select-row">
+    <label class="check-label"><input type="checkbox" id="selectMatching"> <span id="selectMatchingText">Select all matching</span></label>
+    <span id="quickSelect" class="quick-select"></span>
+  </div>
+  <div id="bulkBar" class="bulk-bar" hidden>
+    <span class="count" id="bulkCount"></span>
+    <button class="danger" data-bulk="cancel">Cancel</button>
+    <button data-bulk="pause">Pause</button>
+    <button data-bulk="resume">Resume</button>
+    <button data-bulk="top">Move to top</button>
+    <button data-bulk="retry">Retry</button>
+    <button data-bulk="remove">Remove</button>
+    <span class="spacer"></span>
+    <button class="job-btn" id="clearSelection">Clear selection</button>
   </div>
   <div class="controls">
     <span class="section-btns">

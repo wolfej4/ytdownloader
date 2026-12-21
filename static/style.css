@@ -351,3 +351,31 @@ code.dest {
   .split { grid-template-columns: 1fr; }
   .pick-list { max-height: 320px; }
 }
+
+/* Downloads page: filters, selection, and bulk actions. */
+.dl-filters { display: grid; grid-template-columns: minmax(180px, 1fr) minmax(0, 280px) repeat(4, minmax(0, 190px)); gap: 10px; margin: 12px 0 8px; }
+.dl-filters input { min-width: 0; }
+.select-row { display: flex; align-items: center; gap: 8px 16px; flex-wrap: wrap; font-size: 13px; color: var(--muted); margin: 6px 0 4px; }
+.quick-select { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; }
+.quick-select button { background: none; border: none; border-bottom: 1px dotted var(--muted); border-radius: 0; padding: 0; font-size: 13px; font-weight: 500; color: var(--text); }
+.quick-select button:hover { color: var(--accent); border-bottom-color: var(--accent); }
+.bulk-bar {
+  position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  background: var(--panel-2); border: 1px solid var(--accent-d); border-radius: 9px; padding: 10px 14px; margin: 10px 0 12px;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, .35);
+}
+.bulk-bar[hidden] { display: none; }
+.bulk-bar .count { font-weight: 700; margin-right: 6px; }
+.bulk-bar .count small { color: var(--muted); font-weight: 400; font-size: 12px; margin-left: 6px; }
+.bulk-bar .spacer { flex: 1; }
+.bulk-bar button { padding: 7px 13px; font-size: 13px; }
+.bulk-bar .danger { background: var(--accent); border-color: var(--accent); color: #fff; }
+.job.selectable { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 0 12px; }
+.job-pick { margin-top: 3px; width: 16px; height: 16px; cursor: pointer; }
+.job.selected { background: #261d1a; border-color: var(--accent-d); }
+.ep-code { font-family: var(--mono); font-size: 11px; color: var(--muted); margin-right: 8px; font-weight: 400; }
+.have {
+  display: inline-block; margin-left: 8px; padding: 1px 7px; border-radius: 10px; font-family: var(--mono);
+  font-size: 10px; font-weight: 400; color: var(--ok); border: 1px solid #38492c; vertical-align: 2px; white-space: nowrap;
+}
+@media (max-width: 1000px) { .dl-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); } .dl-filters input { grid-column: 1 / -1; } }
