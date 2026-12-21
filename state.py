@@ -43,6 +43,41 @@ JOB_SORTS = {
 }
 
 
+# A job whose episode was already downloaded to its destination before (it is in
+# completed history, which the library scan also fills). Finished jobs are excluded.
+_HAS_HISTORY = ("EXISTS (SELECT 1 FROM job_keys k JOIN completed c ON c.destination=k.destination "
+                "AND c.key=k.key WHERE k.job_id=jobs.id)")
+_SHOW = "COALESCE(json_extract(data, '$.show'), '')"
+_SEASON = "json_extract(data, '$.season')"
+
+
+def job_filter(q="", status="", show=None, season=None, have=None):
+    """WHERE clause and arguments shared by the transfer list, facets, and bulk actions.
+
+    status "waiting" means queued, paused, or waiting to retry. show "" means
+    jobs without a show. have True/False keeps only unfinished jobs that were,
+    or were not, downloaded before.
+    """
+    clauses, arguments = [], []
+    if status == "waiting":
+        clauses.append(_IS_WAITING)
+    elif status:
+        clauses.append("status=?")
+        arguments.append(status)
+    if q:
+        clauses.append("instr(search_text, ?) > 0")
+        arguments.append(q.casefold())
+    if show is not None:
+        clauses.append(_SHOW + "=?")
+        arguments.append(show)
+    if season is not None:
+        clauses.append(_SEASON + "=?")
+        arguments.append(season)
+    if have is not None:
+        clauses.append(("status<>'done' AND " if have else "") + ("" if have else "NOT ") + _HAS_HISTORY)
+    return (" WHERE " + " AND ".join(clauses) if clauses else ""), arguments
+
+
 def archive_keys(entry):
     extractor, separator, video_id = entry.partition(" ")
     if not separator:
@@ -158,15 +193,8 @@ class JobStore:
                 statuses,
             )]
 
-    def job_page(self, q="", status="", offset=0, limit=None, sort="newest"):
-        clauses, arguments = [], []
-        if status:
-            clauses.append("status=?")
-            arguments.append(status)
-        if q:
-            clauses.append("instr(search_text, ?) > 0")
-            arguments.append(q.casefold())
-        where = " WHERE " + " AND ".join(clauses) if clauses else ""
+    def job_page(self, q="", status="", offset=0, limit=None, sort="newest", show=None, season=None, have=None):
+        where, arguments = job_filter(q, status, show, season, have)
         order = JOB_SORTS.get(sort, JOB_SORTS["newest"])
         # Substring searches scan the compact search index, then fetch JSON
         # only for IDs that belong to the requested page.
@@ -179,6 +207,49 @@ class JobStore:
                 (*arguments, limit if limit is not None else -1, offset),
             )
             return [json.loads(row[0]) for row in rows], total
+
+    def job_ids(self, q="", status="", show=None, season=None, have=None):
+        """IDs of every job matching the filters, in queue order."""
+        where, arguments = job_filter(q, status, show, season, have)
+        with self.lock:
+            return [row[0] for row in self.db.execute("SELECT id FROM jobs" + where + " ORDER BY " + _QUEUE, arguments)]
+
+    def downloaded_before(self, job_ids):
+        """The unfinished jobs among these whose episode was already downloaded."""
+        if not job_ids:
+            return set()
+        placeholders = ",".join("?" for _ in job_ids)
+        with self.lock:
+            return {row[0] for row in self.db.execute(
+                f"SELECT id FROM jobs WHERE id IN ({placeholders}) AND status<>'done' AND " + _HAS_HISTORY, job_ids)}
+
+    def facets(self, show=None):
+        """Show and season choices with counts, and quick-select counts for the current show."""
+        where, arguments = job_filter(show=show)
+        joiner = " AND " if where else " WHERE "
+        with self.lock:
+            shows = [{"show": row[0], "count": row[1], "waiting": row[2]} for row in self.db.execute(
+                f"SELECT {_SHOW} AS name, COUNT(*), SUM({_IS_WAITING}) FROM jobs GROUP BY name ORDER BY lower(name)")]
+            seasons = [{"season": row[0], "count": row[1]} for row in self.db.execute(
+                f"SELECT {_SEASON} AS season, COUNT(*) FROM jobs{where}{joiner}{_SEASON} IS NOT NULL "
+                "GROUP BY season ORDER BY season", arguments)] if show is not None else []
+            row = self.db.execute(
+                f"SELECT SUM(status<>'done' AND {_HAS_HISTORY}), SUM({_IS_WAITING}), SUM(status='error') FROM jobs{where}",
+                arguments).fetchone()
+        return {"shows": shows, "seasons": seasons,
+                "counts": {"have": row[0] or 0, "waiting": row[1] or 0, "error": row[2] or 0}}
+
+    def move_to_top(self, job_ids):
+        """Put these waiting jobs at the front of the queue, keeping their order. Returns how many moved."""
+        wanted = set(job_ids)
+        with self.transaction():
+            line = [row[0] for row in self.db.execute(
+                "SELECT id FROM jobs WHERE status IN ('queued','retry_wait','paused') ORDER BY " + QUEUE_ORDER)]
+            front = [job_id for job_id in line if job_id in wanted]
+            rest = [job_id for job_id in line if job_id not in wanted]
+            self.db.executemany("UPDATE jobs SET priority=? WHERE id=?",
+                                [(index, job_id) for index, job_id in enumerate(front + rest, 1)])
+            return len(front)
 
     def queue_positions(self, job_ids):
         """1-based queue position for each of these jobs that is waiting."""

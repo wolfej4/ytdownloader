@@ -615,6 +615,54 @@ class ArchiveWorkflowTests(unittest.TestCase):
         self.assertEqual(suggested["candidates"], [{"id": "blood-gulch", "title": "Red vs. Blue: Blood Gulch Chronicles", "episode_count": 101}])
         self.assertEqual((chosen["matched"], chosen["counts"]["missing"]), (True, 2))
 
+    def queue_show(self, show, numbers, season=1):
+        ids = []
+        for number in numbers:
+            ids.append(self.enqueue(url=f"https://archive.org/details/roosterteeth-{show[:3]}{season}{number}",
+                                    show=show, season=season, episode=number, title=f"Episode {number}"))
+        return ids
+
+    def test_transfer_list_filters_by_show_season_and_earlier_downloads(self):
+        self.manager.pause()
+        first = self.queue_show("Red vs. Blue", [1, 2, 3])
+        self.queue_show("Red vs. Blue", [1], season=2)
+        self.queue_show("Other Show", [1])
+        destination = destination_id(app.current_target())
+        self.store.record_existing(destination, ["ia:roosterteeth-Red11", "ia:roosterteeth-Red13"])
+
+        page = self.client.get("/api/jobs", params={"show": "Red vs. Blue", "season": 1, "sort": "queue"}).json()
+        self.assertEqual(page["total"], 3)
+        self.assertEqual({job["id"]: job["downloaded_before"] for job in page["jobs"]},
+                         {first[0]: True, first[1]: False, first[2]: True})
+        have = self.client.get("/api/jobs", params={"show": "Red vs. Blue", "have": "true"}).json()
+        self.assertEqual({job["id"] for job in have["jobs"]}, {first[0], first[2]})
+        ids = self.client.get("/api/jobs/ids", params={"show": "Red vs. Blue", "status": "waiting"}).json()["ids"]
+        self.assertEqual(len(ids), 4)
+
+        facets = self.client.get("/api/jobs/facets", params={"show": "Red vs. Blue"}).json()
+        self.assertEqual(facets["shows"], [{"show": "Other Show", "count": 1, "waiting": 1},
+                                           {"show": "Red vs. Blue", "count": 4, "waiting": 4}])
+        self.assertEqual(facets["seasons"], [{"season": 1, "count": 3}, {"season": 2, "count": 1}])
+        self.assertEqual(facets["counts"], {"have": 2, "waiting": 4, "error": 0})
+
+    def test_bulk_actions_apply_to_many_jobs_and_skip_the_rest(self):
+        self.manager.pause()
+        jobs = self.queue_show("Show", [1, 2, 3, 4])
+        bulk = lambda action, ids: self.client.post("/api/jobs/bulk", json={"action": action, "ids": ids}).json()
+
+        self.assertEqual(bulk("top", [jobs[3], jobs[2]]), {"done": 2, "skipped": 0})
+        order = [job["id"] for job in self.client.get("/api/jobs", params={"sort": "queue"}).json()["jobs"]]
+        self.assertEqual(order, [jobs[2], jobs[3], jobs[0], jobs[1]])
+
+        self.assertEqual(bulk("pause", jobs[:2]), {"done": 2, "skipped": 0})
+        self.assertEqual(bulk("resume", jobs), {"done": 2, "skipped": 2})
+        self.assertEqual(bulk("cancel", jobs[:3] + ["missing"]), {"done": 3, "skipped": 1})
+        self.assertEqual([self.store.get(job_id)["status"] for job_id in jobs],
+                         ["cancelled", "cancelled", "cancelled", "queued"])
+        self.assertEqual(bulk("remove", jobs), {"done": 3, "skipped": 1})
+        self.assertEqual([job["id"] for job in self.store.jobs()], [jobs[3]])
+        self.assertEqual(self.client.post("/api/jobs/bulk", json={"action": "explode", "ids": jobs}).status_code, 400)
+
     def test_discord_webhook_receives_embeds_alongside_ntfy(self):
         webhook = "https://discord.com/api/webhooks/123/secret-token"
         self.config.update(ntfy_url="https://ntfy.example.com/test", discord_webhook_url=webhook)

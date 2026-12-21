@@ -881,18 +881,61 @@ def public_job(job, include_logs=True):
 @app.get("/api/jobs")
 def list_jobs(q: str = "", status: str = "", offset: int = Query(0, ge=0),
               limit: int | None = Query(None, ge=1, le=5000), include_logs: bool = True,
-              sort: str = "newest") -> dict:
+              sort: str = "newest", show: str | None = None, season: int | None = None,
+              have: bool | None = None) -> dict:
     if sort not in JOB_SORTS:
         raise HTTPException(400, "Unknown sort order")
-    page, total = store.job_page(q, status, offset, limit, sort)
+    page, total = store.job_page(q, status, offset, limit, sort, show, season, have)
     counts, completed_bytes = store.summary()
     positions = store.queue_positions([job["id"] for job in page if job["status"] in WAITING])
-    jobs = [{**public_job(job, include_logs), "queue_position": positions.get(job["id"])} for job in page]
+    before = store.downloaded_before([job["id"] for job in page])
+    jobs = [{**public_job(job, include_logs), "queue_position": positions.get(job["id"]),
+             "downloaded_before": job["id"] in before} for job in page]
     return {"jobs": jobs, "total": total, "counts": counts,
             "completed_bytes": completed_bytes, "transfer_rate": store.transfer_rate(),
             "paused": manager.runtime_paused or store.setting("paused", False),
             "pause_reason": manager.storage_error or store.setting("pause_reason", ""),
             "notification_error": manager.last_notification_error}
+
+
+@app.get("/api/jobs/facets")
+def job_facets(show: str | None = None) -> dict:
+    """Shows and seasons to filter by, and counts for the quick-select links."""
+    return store.facets(show)
+
+
+@app.get("/api/jobs/ids")
+def job_ids(q: str = "", status: str = "", show: str | None = None, season: int | None = None,
+            have: bool | None = None) -> dict:
+    """Every job matching the filters, so a selection can cover all pages."""
+    return {"ids": store.job_ids(q, status, show, season, have)}
+
+
+class BulkRequest(BaseModel):
+    action: str
+    ids: list[str] = Field(default_factory=list, max_length=20000)
+
+
+@app.post("/api/jobs/bulk")
+def bulk_jobs(req: BulkRequest) -> dict:
+    """Apply one action to many jobs. Jobs the action does not apply to are skipped."""
+    handlers = {"cancel": cancel_job, "pause": pause_job, "resume": resume_job,
+                "retry": retry_job, "remove": remove_job}
+    ids = list(dict.fromkeys(req.ids))
+    if req.action == "top":
+        moved = store.move_to_top(ids)
+        manager.wake.set()
+        return {"done": moved, "skipped": len(ids) - moved}
+    if req.action not in handlers:
+        raise HTTPException(400, "Unknown action")
+    done = 0
+    for job_id in ids:
+        try:
+            handlers[req.action](job_id)
+            done += 1
+        except HTTPException:
+            pass
+    return {"done": done, "skipped": len(ids) - done}
 
 
 @app.get("/api/batches")
