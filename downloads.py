@@ -447,11 +447,14 @@ class DownloadManager:
             raise RuntimeError("Staging contains no files to deliver")
         total = sum(p.stat().st_size for p in files)
         copied, last_save = 0, 0
-        for src in files:
+        for number, src in enumerate(files):
             self.control(job["id"])
             relative = src.relative_to(media)
             destination = smb_path(target, relative) if remote else Path(target["path"]) / relative
-            temporary = str(destination) + ".rtgrabber-" + job["id"] + ".part"
+            # Keep the temporary name short and independent of the real one:
+            # yt-dlp names can already be close to the 255-byte limit.
+            partial = relative.parent / f".rtgrabber-{job['id']}-{number}.part"
+            temporary = smb_path(target, partial) if remote else str(Path(target["path"]) / partial)
             if remote:
                 smbclient.makedirs(smb_path(target, relative.parent), exist_ok=True)
                 output = smbclient.open_file(temporary, mode="wb")
