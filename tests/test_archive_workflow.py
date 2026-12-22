@@ -244,6 +244,44 @@ class ArchiveWorkflowTests(unittest.TestCase):
         self.assertEqual(original.read_bytes(), b"original")
         self.assertEqual(copied.read_bytes(), b"original")
 
+    def test_long_names_get_a_short_temporary_name_in_the_same_folder(self):
+        jid = self.enqueue()
+        job = self.store.get(jid)
+        name = ("Let_s_Play_Minecraft_-_Episode_13_-_Find_the_Tower_Part_1_Rooster_Teeth-[8yC3Jl77Ywo].mp4 "
+                "[youtube-8yC3Jl77Ywo\u29f8Let_s_Play_Minecraft_-_Episode_13_-_Find_the_Tower_Part_1_Rooster_Teeth-"
+                "[8yC3Jl77Ywo].mp4].info.json")
+        self.assertGreater(len(name.encode()), 210)
+        media = self.root / "source"
+        (media / "Let's Play Minecraft").mkdir(parents=True)
+        (media / "Let's Play Minecraft" / name).write_bytes(b"{}")
+        # Remote: the temporary name stays short and sits beside the destination.
+        job["target"] = {"kind": "smb", "host": "server", "share": "media", "subdir": "roosterteeth"}
+        copied = self.root / "copied.part"
+        with patch("downloads.smbclient.register_session"), patch("downloads.smbclient.makedirs"), \
+             patch("downloads.smbclient.open_file", side_effect=lambda *args, **kwargs: copied.open("wb")), \
+             patch("downloads.smbclient.stat", side_effect=lambda *args: copied.stat()), \
+             patch("downloads.smbclient.replace") as replace:
+            self.manager.deliver(job, media)
+        temporary, destination = replace.call_args.args
+        folder = "\\\\server\\media\\roosterteeth\\Let's Play Minecraft\\"
+        self.assertEqual(destination, folder + name)
+        self.assertTrue(temporary.startswith(folder))
+        self.assertLessEqual(len(temporary.rsplit("\\", 1)[1].encode()), 60)
+        # Local: the file arrives under its full name with no temporary left over.
+        library = self.root / "library"
+        job["target"] = {"kind": "local", "path": str(library)}
+        self.manager.deliver(job, media)
+        self.assertEqual(sorted(p.name for p in (library / "Let's Play Minecraft").iterdir()), [name])
+
+    def test_library_recognizes_archive_file_ids_with_a_slash(self):
+        name = ("Let_s_Play_Minecraft_-_Episode_13_-_Find_the_Tower_Part_1_Rooster_Teeth-[8yC3Jl77Ywo].mp4 "
+                "[youtube-8yC3Jl77Ywo\u29f8Let_s_Play_Minecraft_-_Episode_13_-_Find_the_Tower_Part_1_Rooster_Teeth-"
+                "[8yC3Jl77Ywo].mp4].mkv")
+        self.assertEqual(app._bracket_id(name), "youtube-8yC3Jl77Ywo")
+        self.assertIn("youtube:8yC3Jl77Ywo", app._video_id_keys(app._bracket_id(name)))
+        self.assertEqual(app._bracket_id("S01E02 - Title [roosterteeth-123].mkv"), "roosterteeth-123")
+        self.assertEqual(app._bracket_id("Title [dQw4w9WgXcQ].mkv"), "dQw4w9WgXcQ")
+
     def test_5000_jobs_persist_and_dashboard_pages(self):
         items = [app.DownloadItem(url=f"https://archive.org/details/roosterteeth-{i}") for i in range(5000)]
         result = self.store.enqueue(app.prepare_items(items))

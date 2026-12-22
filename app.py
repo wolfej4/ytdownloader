@@ -466,8 +466,13 @@ _thumb_scan_state: dict = {
 }
 
 
+# archive.org ids for one file of an item look like "item/file.mp4"; yt-dlp
+# writes the slash as "⧸", and the file part may hold brackets of its own.
+_IA_FILE_ID_RE = re.compile(r"\[((?:roosterteeth|youtube)-[^\[\]⧸/]+)⧸[^⧸]*\]\.[A-Za-z0-9]+$")
+
+
 def _bracket_id(filename: str) -> str | None:
-    m = _BRACKET_ID_RE.search(filename)
+    m = _IA_FILE_ID_RE.search(filename) or _BRACKET_ID_RE.search(filename)
     return m.group(1) if m else None
 
 
